@@ -64,6 +64,8 @@ extern DECL_VBOXDD2(const unsigned char)  g_abEfiFirmwareX86[];
 extern DECL_VBOXDD2(const unsigned)       g_cbEfiFirmwareX86;
 extern DECL_VBOXDD2(const unsigned char)  g_abEfiFirmwareAmd64[];
 extern DECL_VBOXDD2(const unsigned)       g_cbEfiFirmwareAmd64;
+extern DECL_VBOXDD2(const unsigned char)  g_abEfiFirmwareAmd64CustomRgb[];
+extern DECL_VBOXDD2(const unsigned)       g_cbEfiFirmwareAmd64CustomRgb;
 # ifdef VBOX_WITH_VIRT_ARMV8
 extern DECL_VBOXDD2(const unsigned char)  g_abEfiFirmwareArm32[];
 extern DECL_VBOXDD2(const unsigned)       g_cbEfiFirmwareArm32;

@@ -508,6 +508,14 @@ int Console::i_configConstructorArmV8(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Au
         const char *pszEfiRomFile = efiRomFile.c_str();
         const char *pszKey = "Filename";
 #endif
+        /* HyperBox: Allow selecting a custom external UEFI firmware image via extradata. */
+        Utf8Str strCustomEfiRom;
+        GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/EfiRom", &strCustomEfiRom);
+        if (strCustomEfiRom.isNotEmpty())
+        {
+            pszEfiRomFile = strCustomEfiRom.c_str();
+            pszKey        = "Filename";
+        }
         InsertConfigString(pRes,        pszKey,                  pszEfiRomFile);
 
         InsertConfigNode(pResources,    "ArmV8Desc",             &pRes);

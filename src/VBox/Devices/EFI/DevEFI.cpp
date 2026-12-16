@@ -282,9 +282,11 @@ static const RTUUID g_UuidNvDataFv = { { 0x8d, 0x2b, 0xf1, 0xff, 0x96, 0x76, 0x8
 
 # ifdef VBOX_WITH_EFI_IN_DD2
 /** Special file name value for indicating the 32-bit built-in EFI firmware. */
-static const char g_szEfiBuiltinX86[]   = "VBoxEFI-x86.fd";
+static const char g_szEfiBuiltinX86[]            = "VBoxEFI-x86.fd";
 /** Special file name value for indicating the 64-bit built-in EFI firmware. */
-static const char g_szEfiBuiltinAmd64[] = "VBoxEFI-amd64.fd";
+static const char g_szEfiBuiltinAmd64[]          = "VBoxEFI-amd64.fd";
+/** Special file name value for indicating the 64-bit built-in Custom RGB EFI firmware (HyperBox). */
+static const char g_szEfiBuiltinAmd64CustomRgb[] = "VBoxEFI-amd64-CUSTOM-RGB.fd";
 # endif
 #endif /* IN_RING3 */
 
@@ -1287,6 +1289,12 @@ static int efiLoadRom(PPDMDEVINS pDevIns, PDEVEFI pThis, PDEVEFIR3 pThisCC, PCFG
         pThisCC->pu8EfiRomFree = NULL;
         pThisCC->pu8EfiRom = g_abEfiFirmwareAmd64;
         pThisCC->cbEfiRom  = g_cbEfiFirmwareAmd64;
+    }
+    else if (RTStrCmp(pThisCC->pszEfiRomFile, g_szEfiBuiltinAmd64CustomRgb) == 0)
+    {
+        pThisCC->pu8EfiRomFree = NULL;
+        pThisCC->pu8EfiRom = g_abEfiFirmwareAmd64CustomRgb;
+        pThisCC->cbEfiRom  = g_cbEfiFirmwareAmd64CustomRgb;
     }
     else
 #endif

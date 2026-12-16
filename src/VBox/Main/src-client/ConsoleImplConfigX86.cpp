@@ -1543,7 +1543,7 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             /* Autodetect firmware type, basing on guest type */
             if (eFwType == FirmwareType_EFI)
                 eFwType = fIsGuest64Bit ? FirmwareType_EFI64 : FirmwareType_EFI32;
-            bool const f64BitEntry = eFwType == FirmwareType_EFI64;
+            bool f64BitEntry = eFwType == FirmwareType_EFI64;
 
             Assert(eFwType == FirmwareType_EFI64 || eFwType == FirmwareType_EFI32 || eFwType == FirmwareType_EFIDUAL);
 #ifdef VBOX_WITH_EFI_IN_DD2
@@ -1556,6 +1556,28 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             AssertRCReturn(vrc, vrc);
             const char *pszEfiRomFile = efiRomFile.c_str();
 #endif
+
+            /* HyperBox: Allow selecting a built-in custom UEFI variant or external .fd image via extradata. */
+            Utf8Str strCustomEfiRom;
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/EfiRom", &strCustomEfiRom);
+            if (strCustomEfiRom.isNotEmpty())
+            {
+                if (strCustomEfiRom == "VBoxEFI-amd64-CUSTOM-RGB.fd")
+                {
+                    f64BitEntry = true;
+#ifndef VBOX_WITH_EFI_IN_DD2
+                    char szAppPrivArchTop[RTPATH_MAX];
+                    vrc = RTPathAppPrivateArchTop(szAppPrivArchTop, sizeof(szAppPrivArchTop));
+                    if (RT_SUCCESS(vrc))
+                    {
+                        vrc = RTPathAppend(szAppPrivArchTop, sizeof(szAppPrivArchTop), "VBoxEFI-amd64-CUSTOM-RGB.fd");
+                        if (RT_SUCCESS(vrc))
+                            strCustomEfiRom = szAppPrivArchTop;
+                    }
+#endif
+                }
+                pszEfiRomFile = strCustomEfiRom.c_str();
+            }
 
             /* Get boot args */
             Utf8Str bootArgs;

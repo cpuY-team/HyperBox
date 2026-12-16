@@ -36,9 +36,11 @@
 
 /* Forward declarations: */
 class QCheckBox;
+class QComboBox;
 class QGridLayout;
 class QLabel;
 class QPushButton;
+class UIFilePathSelector;
 
 /** UIEditor sub-class used as motherboard features editor. */
 class SHARED_LIBRARY_STUFF UIMotherboardFeaturesEditor : public UIEditor
@@ -53,6 +55,8 @@ signals:
     void sigChangedUtcTime();
     /** Notifies listeners about EFI change. */
     void sigChangedEfi();
+    /** Notifies listeners about EFI firmware selection or custom path change. */
+    void sigChangedEfiRom();
     /** Notifies listeners about secure boot change. */
     void sigChangedSecureBoot();
 
@@ -75,6 +79,13 @@ public:
     void setEnableEfi(bool fOn);
     /** Returns 'enable EFI' feature value. */
     bool isEnabledEfi() const;
+
+    /** Defines the EFI firmware selection or custom image path (@a strEfiRom). */
+    void setEfiRom(const QString &strEfiRom);
+    /** Returns the selected EFI firmware identifier or custom image path (empty for stock). */
+    QString efiRom() const;
+    /** Returns whether the custom external UEFI file option is selected. */
+    bool isCustomEfiFileSelected() const;
 
     /** Defines whether 'enable secure boot' feature in @a fOn. */
     void setEnableSecureBoot(bool fOn);
@@ -101,6 +112,10 @@ private slots:
 
     /** Handles 'enable EFI' feature being toggled. */
     void sltHandleEnableEfiToggling();
+    /** Handles UEFI firmware combo selection change. */
+    void sltHandleEfiFirmwareChange();
+    /** Handles custom UEFI firmware path change. */
+    void sltHandleCustomEfiPathChange(const QString &strPath);
     /** Handles 'enable secure boot' feature being toggled. */
     void sltHandleEnableSecureBootToggling();
 
@@ -111,37 +126,51 @@ private:
 
     /** Prepares all. */
     void prepare();
+    /** Populates UEFI firmware combo. */
+    void populateEfiFirmwareCombo();
+    /** Updates UEFI firmware control states and visibility. */
+    void updateEfiFirmwareControls();
     /** Rebuilds layout. */
     void rebuildLayout();
 
     /** @name Values
      * @{ */
         /** Holds the 'enable IO APIC' feature value. */
-        bool  m_fEnableIoApic;
+        bool     m_fEnableIoApic;
         /** Holds the 'enable UTC time' feature value. */
-        bool  m_fEnableUtcTime;
+        bool     m_fEnableUtcTime;
         /** Holds the 'enable EFI' feature value. */
-        bool  m_fEnableEfi;
+        bool     m_fEnableEfi;
+        /** Holds the selected UEFI firmware identifier or custom path. */
+        QString  m_strEfiRom;
         /** Holds the 'enable secure boot' feature value. */
-        bool  m_fEnableSecureBoot;
+        bool     m_fEnableSecureBoot;
     /** @} */
 
     /** @name Widgets
      * @{ */
         /** Holds the main layout instance. */
-        QGridLayout  *m_pLayout;
+        QGridLayout         *m_pLayout;
         /** Holds the label instance. */
-        QLabel       *m_pLabel;
+        QLabel              *m_pLabel;
         /** Holds the 'enable IO APIC' check-box instance. */
-        QCheckBox    *m_pCheckBoxEnableIoApic;
+        QCheckBox           *m_pCheckBoxEnableIoApic;
         /** Holds the 'enable UTC time' check-box instance. */
-        QCheckBox    *m_pCheckBoxEnableUtcTime;
+        QCheckBox           *m_pCheckBoxEnableUtcTime;
         /** Holds the 'enable EFI' check-box instance. */
-        QCheckBox    *m_pCheckBoxEnableEfi;
+        QCheckBox           *m_pCheckBoxEnableEfi;
+        /** Holds the UEFI firmware label instance. */
+        QLabel              *m_pLabelEfiFirmware;
+        /** Holds the UEFI firmware combo-box instance. */
+        QComboBox           *m_pComboEfiFirmware;
+        /** Holds the custom UEFI image label instance. */
+        QLabel              *m_pLabelCustomEfiPath;
+        /** Holds the custom UEFI image file-path selector instance. */
+        UIFilePathSelector  *m_pSelectorCustomEfiPath;
         /** Holds the 'secure boot' check-box instance. */
-        QCheckBox    *m_pCheckBoxEnableSecureBoot;
+        QCheckBox           *m_pCheckBoxEnableSecureBoot;
         /** Holds the 'secure boot' tool-button instance. */
-        QPushButton  *m_pPushButtonResetSecureBoot;
+        QPushButton         *m_pPushButtonResetSecureBoot;
     /** @} */
 };
 

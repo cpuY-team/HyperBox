@@ -27,17 +27,27 @@
 
 /* Qt includes: */
 #include <QCheckBox>
+#include <QComboBox>
 #include <QGridLayout>
 #include <QLabel>
 #include <QPushButton>
 
 /* GUI includes: */
+#include "UIFilePathSelector.h"
 #include "UIIconPool.h"
 #include "UIMotherboardFeaturesEditor.h"
 #include "UINotificationQuestion.h"
 
 /* COM includes: */
 #include "KPlatformArchitecture.h"
+
+namespace
+{
+    /** Built-in Custom RGB UEFI firmware identifier (HyperBox). */
+    const char *s_pszEfiRomCustomRgb = "VBoxEFI-amd64-CUSTOM-RGB.fd";
+    /** Sentinel combo item data for selecting an external custom UEFI file. */
+    const char *s_pszEfiRomCustomFileSentinel = "__custom_file__";
+}
 
 
 UIMotherboardFeaturesEditor::UIMotherboardFeaturesEditor(QWidget *pParent /* = 0 */)
@@ -46,10 +56,15 @@ UIMotherboardFeaturesEditor::UIMotherboardFeaturesEditor(QWidget *pParent /* = 0
     , m_fEnableUtcTime(false)
     , m_fEnableEfi(false)
     , m_fEnableSecureBoot(false)
+    , m_pLayout(0)
     , m_pLabel(0)
     , m_pCheckBoxEnableIoApic(0)
     , m_pCheckBoxEnableUtcTime(0)
     , m_pCheckBoxEnableEfi(0)
+    , m_pLabelEfiFirmware(0)
+    , m_pComboEfiFirmware(0)
+    , m_pLabelCustomEfiPath(0)
+    , m_pSelectorCustomEfiPath(0)
     , m_pCheckBoxEnableSecureBoot(0)
     , m_pPushButtonResetSecureBoot(0)
 {
@@ -113,6 +128,58 @@ bool UIMotherboardFeaturesEditor::isEnabledEfi() const
            : m_fEnableEfi;
 }
 
+void UIMotherboardFeaturesEditor::setEfiRom(const QString &strEfiRom)
+{
+    m_strEfiRom = strEfiRom.trimmed();
+    if (m_pComboEfiFirmware)
+    {
+        m_pComboEfiFirmware->blockSignals(true);
+        if (m_strEfiRom.isEmpty())
+        {
+            const int iIdx = m_pComboEfiFirmware->findData(QString());
+            if (iIdx != -1)
+                m_pComboEfiFirmware->setCurrentIndex(iIdx);
+        }
+        else
+        {
+            const int iPresetIdx = m_pComboEfiFirmware->findData(m_strEfiRom);
+            if (iPresetIdx != -1)
+                m_pComboEfiFirmware->setCurrentIndex(iPresetIdx);
+            else
+            {
+                const int iCustomIdx = m_pComboEfiFirmware->findData(QString::fromLatin1(s_pszEfiRomCustomFileSentinel));
+                if (iCustomIdx != -1)
+                    m_pComboEfiFirmware->setCurrentIndex(iCustomIdx);
+                if (m_pSelectorCustomEfiPath)
+                {
+                    m_pSelectorCustomEfiPath->blockSignals(true);
+                    m_pSelectorCustomEfiPath->setPath(m_strEfiRom);
+                    m_pSelectorCustomEfiPath->blockSignals(false);
+                }
+            }
+        }
+        m_pComboEfiFirmware->blockSignals(false);
+    }
+    updateEfiFirmwareControls();
+}
+
+QString UIMotherboardFeaturesEditor::efiRom() const
+{
+    if (!m_pComboEfiFirmware)
+        return m_strEfiRom;
+
+    const QString strData = m_pComboEfiFirmware->currentData().toString();
+    if (strData == QLatin1String(s_pszEfiRomCustomFileSentinel))
+        return m_pSelectorCustomEfiPath ? m_pSelectorCustomEfiPath->path().trimmed() : m_strEfiRom;
+    return strData;
+}
+
+bool UIMotherboardFeaturesEditor::isCustomEfiFileSelected() const
+{
+    return    m_pComboEfiFirmware
+           && m_pComboEfiFirmware->currentData().toString() == QLatin1String(s_pszEfiRomCustomFileSentinel);
+}
+
 void UIMotherboardFeaturesEditor::setEnableSecureBoot(bool fOn)
 {
     /* Update cached value and
@@ -141,7 +208,12 @@ bool UIMotherboardFeaturesEditor::isResetSecureBoot() const
 
 int UIMotherboardFeaturesEditor::minimumLabelHorizontalHint() const
 {
-    return m_pLabel ? m_pLabel->minimumSizeHint().width() : 0;
+    int iHint = m_pLabel ? m_pLabel->minimumSizeHint().width() : 0;
+    if (m_pLabelEfiFirmware && !m_pLabelEfiFirmware->isHidden())
+        iHint = qMax(iHint, m_pLabelEfiFirmware->minimumSizeHint().width());
+    if (m_pLabelCustomEfiPath && !m_pLabelCustomEfiPath->isHidden())
+        iHint = qMax(iHint, m_pLabelCustomEfiPath->minimumSizeHint().width());
+    return iHint;
 }
 
 void UIMotherboardFeaturesEditor::setMinimumLayoutIndent(int iIndent)
@@ -157,12 +229,10 @@ void UIMotherboardFeaturesEditor::handleFilterChange()
                                         ? optionalFlags().value("arch").value<KPlatformArchitecture>()
                                         : KPlatformArchitecture_x86;
     const bool fARMMachine = enmArch == KPlatformArchitecture_ARM;
-    if (fARMMachine)
-    {
-        if (m_pCheckBoxEnableIoApic)
-            m_pCheckBoxEnableIoApic->hide();
-        rebuildLayout();
-    }
+    if (m_pCheckBoxEnableIoApic)
+        m_pCheckBoxEnableIoApic->setVisible(!fARMMachine);
+    populateEfiFirmwareCombo();
+    rebuildLayout();
 }
 
 void UIMotherboardFeaturesEditor::sltRetranslateUI()
@@ -184,6 +254,30 @@ void UIMotherboardFeaturesEditor::sltRetranslateUI()
     {
         m_pCheckBoxEnableEfi->setText(tr("U&EFI"));
         m_pCheckBoxEnableEfi->setToolTip(tr("VM uses UEFI to boot OS instead of BIOS"));
+    }
+    if (m_pLabelEfiFirmware)
+        m_pLabelEfiFirmware->setText(tr("UEFI &Firmware"));
+    if (m_pComboEfiFirmware)
+    {
+        for (int i = 0; i < m_pComboEfiFirmware->count(); ++i)
+        {
+            const QString strData = m_pComboEfiFirmware->itemData(i).toString();
+            if (strData.isEmpty())
+                m_pComboEfiFirmware->setItemText(i, tr("Stock (Default)"));
+            else if (strData == QLatin1String(s_pszEfiRomCustomRgb))
+                m_pComboEfiFirmware->setItemText(i, tr("Custom RGB (VBoxEFI-amd64-CUSTOM-RGB.fd)"));
+            else if (strData == QLatin1String(s_pszEfiRomCustomFileSentinel))
+                m_pComboEfiFirmware->setItemText(i, tr("Custom File..."));
+        }
+        m_pComboEfiFirmware->setToolTip(tr("Select the UEFI firmware image used by this virtual machine"));
+    }
+    if (m_pLabelCustomEfiPath)
+        m_pLabelCustomEfiPath->setText(tr("UEFI &Image"));
+    if (m_pSelectorCustomEfiPath)
+    {
+        m_pSelectorCustomEfiPath->setFileDialogTitle(tr("Select Custom UEFI Firmware Image"));
+        m_pSelectorCustomEfiPath->setFileDialogFilters(tr("UEFI Firmware Images (*.fd *.rom *.bin);;All Files (*)"));
+        m_pSelectorCustomEfiPath->setToolTip(tr("Path to a custom UEFI firmware image (.fd, .rom, or .bin)"));
     }
     if (m_pCheckBoxEnableSecureBoot)
     {
@@ -207,10 +301,23 @@ void UIMotherboardFeaturesEditor::sltHandleEnableEfiToggling()
     /* Update corresponding controls: */
     if (m_pCheckBoxEnableSecureBoot)
         m_pCheckBoxEnableSecureBoot->setEnabled(fOn);
+    updateEfiFirmwareControls();
 
     /* Notify listeners: */
     emit sigChangedEfi();
     sltHandleEnableSecureBootToggling();
+}
+
+void UIMotherboardFeaturesEditor::sltHandleEfiFirmwareChange()
+{
+    updateEfiFirmwareControls();
+    emit sigChangedEfiRom();
+}
+
+void UIMotherboardFeaturesEditor::sltHandleCustomEfiPathChange(const QString &strPath)
+{
+    m_strEfiRom = strPath.trimmed();
+    emit sigChangedEfiRom();
 }
 
 void UIMotherboardFeaturesEditor::sltHandleEnableSecureBootToggling()
@@ -272,6 +379,35 @@ void UIMotherboardFeaturesEditor::prepare()
         if (m_pCheckBoxEnableEfi)
             connect(m_pCheckBoxEnableEfi, &QCheckBox::stateChanged,
                     this, &UIMotherboardFeaturesEditor::sltHandleEnableEfiToggling);
+        /* Prepare UEFI firmware label and combo-box: */
+        m_pLabelEfiFirmware = new QLabel(this);
+        if (m_pLabelEfiFirmware)
+            m_pLabelEfiFirmware->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pComboEfiFirmware = new QComboBox(this);
+        if (m_pComboEfiFirmware)
+        {
+            m_pComboEfiFirmware->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+            if (m_pLabelEfiFirmware)
+                m_pLabelEfiFirmware->setBuddy(m_pComboEfiFirmware);
+            connect(m_pComboEfiFirmware, &QComboBox::currentIndexChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleEfiFirmwareChange);
+        }
+        /* Prepare custom UEFI image label and file-path selector: */
+        m_pLabelCustomEfiPath = new QLabel(this);
+        if (m_pLabelCustomEfiPath)
+            m_pLabelCustomEfiPath->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pSelectorCustomEfiPath = new UIFilePathSelector(this);
+        if (m_pSelectorCustomEfiPath)
+        {
+            if (m_pLabelCustomEfiPath)
+                m_pLabelCustomEfiPath->setBuddy(m_pSelectorCustomEfiPath);
+            m_pSelectorCustomEfiPath->setMode(UIFilePathSelector::Mode_File_Open);
+            m_pSelectorCustomEfiPath->setEditable(true);
+            m_pSelectorCustomEfiPath->setResetEnabled(false);
+            m_pSelectorCustomEfiPath->setSizePolicy(QSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed));
+            connect(m_pSelectorCustomEfiPath, &UIFilePathSelector::pathChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleCustomEfiPathChange);
+        }
         /* Prepare 'enable secure boot' check-box: */
         m_pCheckBoxEnableSecureBoot = new QCheckBox(this);
         if (m_pCheckBoxEnableSecureBoot)
@@ -286,6 +422,7 @@ void UIMotherboardFeaturesEditor::prepare()
                     this, &UIMotherboardFeaturesEditor::sltResetSecureBoot);
         }
 
+        populateEfiFirmwareCombo();
         rebuildLayout();
     }
 
@@ -297,6 +434,51 @@ void UIMotherboardFeaturesEditor::prepare()
     sltRetranslateUI();
 }
 
+void UIMotherboardFeaturesEditor::populateEfiFirmwareCombo()
+{
+    if (!m_pComboEfiFirmware)
+        return;
+
+    const QString strCurrentEfiRom = efiRom();
+    const KPlatformArchitecture enmArch = optionalFlags().contains("arch")
+                                        ? optionalFlags().value("arch").value<KPlatformArchitecture>()
+                                        : KPlatformArchitecture_x86;
+    const bool fARMMachine = enmArch == KPlatformArchitecture_ARM;
+
+    m_pComboEfiFirmware->blockSignals(true);
+    m_pComboEfiFirmware->clear();
+    m_pComboEfiFirmware->addItem(QString(), QString());
+    if (!fARMMachine)
+        m_pComboEfiFirmware->addItem(QString(), QString::fromLatin1(s_pszEfiRomCustomRgb));
+    m_pComboEfiFirmware->addItem(QString(), QString::fromLatin1(s_pszEfiRomCustomFileSentinel));
+    m_pComboEfiFirmware->blockSignals(false);
+
+    sltRetranslateUI();
+    setEfiRom(strCurrentEfiRom);
+}
+
+void UIMotherboardFeaturesEditor::updateEfiFirmwareControls()
+{
+    const bool fEfiOn = m_pCheckBoxEnableEfi ? m_pCheckBoxEnableEfi->isChecked() : m_fEnableEfi;
+    const bool fCustomFile = isCustomEfiFileSelected();
+
+    if (m_pLabelEfiFirmware)
+        m_pLabelEfiFirmware->setEnabled(fEfiOn);
+    if (m_pComboEfiFirmware)
+        m_pComboEfiFirmware->setEnabled(fEfiOn);
+    if (m_pLabelCustomEfiPath)
+    {
+        m_pLabelCustomEfiPath->setVisible(fCustomFile);
+        m_pLabelCustomEfiPath->setEnabled(fEfiOn);
+    }
+    if (m_pSelectorCustomEfiPath)
+    {
+        m_pSelectorCustomEfiPath->setVisible(fCustomFile);
+        m_pSelectorCustomEfiPath->setEnabled(fEfiOn);
+    }
+    rebuildLayout();
+}
+
 void UIMotherboardFeaturesEditor::rebuildLayout()
 {
     if (m_pLayout)
@@ -306,6 +488,10 @@ void UIMotherboardFeaturesEditor::rebuildLayout()
         m_pLayout->removeWidget(m_pCheckBoxEnableIoApic);
         m_pLayout->removeWidget(m_pCheckBoxEnableUtcTime);
         m_pLayout->removeWidget(m_pCheckBoxEnableEfi);
+        m_pLayout->removeWidget(m_pLabelEfiFirmware);
+        m_pLayout->removeWidget(m_pComboEfiFirmware);
+        m_pLayout->removeWidget(m_pLabelCustomEfiPath);
+        m_pLayout->removeWidget(m_pSelectorCustomEfiPath);
         m_pLayout->removeWidget(m_pCheckBoxEnableSecureBoot);
         m_pLayout->removeWidget(m_pPushButtonResetSecureBoot);
 
@@ -319,6 +505,18 @@ void UIMotherboardFeaturesEditor::rebuildLayout()
             m_pLayout->addWidget(m_pCheckBoxEnableUtcTime, i++, 1);
         if (m_pCheckBoxEnableEfi && !m_pCheckBoxEnableEfi->isHidden())
             m_pLayout->addWidget(m_pCheckBoxEnableEfi, i++, 1);
+        if (m_pComboEfiFirmware && !m_pComboEfiFirmware->isHidden())
+        {
+            if (m_pLabelEfiFirmware && !m_pLabelEfiFirmware->isHidden())
+                m_pLayout->addWidget(m_pLabelEfiFirmware, i, 0);
+            m_pLayout->addWidget(m_pComboEfiFirmware, i++, 1);
+        }
+        if (m_pSelectorCustomEfiPath && !m_pSelectorCustomEfiPath->isHidden())
+        {
+            if (m_pLabelCustomEfiPath && !m_pLabelCustomEfiPath->isHidden())
+                m_pLayout->addWidget(m_pLabelCustomEfiPath, i, 0);
+            m_pLayout->addWidget(m_pSelectorCustomEfiPath, i++, 1);
+        }
         if (m_pCheckBoxEnableSecureBoot && !m_pCheckBoxEnableSecureBoot->isHidden())
             m_pLayout->addWidget(m_pCheckBoxEnableSecureBoot, i++, 1);
         if (m_pPushButtonResetSecureBoot && !m_pPushButtonResetSecureBoot->isHidden())

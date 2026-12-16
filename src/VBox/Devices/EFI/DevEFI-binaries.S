@@ -63,6 +63,19 @@ end_amd64_firmware:
 NAME(g_cbEfiFirmwareAmd64):
         .long  end_amd64_firmware - NAME(g_abEfiFirmwareAmd64)
 
+
+/* 64-bit custom RGB firmware (HyperBox): */
+.p2align 6
+.globl NAME(g_abEfiFirmwareAmd64CustomRgb)
+NAME(g_abEfiFirmwareAmd64CustomRgb):
+        .incbin "VBoxEFI-amd64-CUSTOM-RGB.fd"
+end_amd64_custom_rgb_firmware:
+
+.p2align 2
+.globl NAME(g_cbEfiFirmwareAmd64CustomRgb)
+NAME(g_cbEfiFirmwareAmd64CustomRgb):
+        .long  end_amd64_custom_rgb_firmware - NAME(g_abEfiFirmwareAmd64CustomRgb)
+
 #ifdef ASM_FORMAT_ELF
 .size g_abEfiFirmwareX86, end_x86_firmware - NAME(g_abEfiFirmwareX86)
 .type g_abEfiFirmwareX86 object
@@ -74,10 +87,15 @@ NAME(g_cbEfiFirmwareAmd64):
 .size g_cbEfiFirmwareAmd64, 4
 .type g_cbEfiFirmwareAmd64 object
 
+.size g_abEfiFirmwareAmd64CustomRgb, end_amd64_custom_rgb_firmware - NAME(g_abEfiFirmwareAmd64CustomRgb)
+.type g_abEfiFirmwareAmd64CustomRgb object
+.size g_cbEfiFirmwareAmd64CustomRgb, 4
+.type g_cbEfiFirmwareAmd64CustomRgb object
+
 #elif defined(ASM_FORMAT_PE)
 /* Explit exportint: */
 .section .drectve
-.string "-export:g_abEfiFirmwareX86 -export:g_cbEfiFirmwareX86 -export:g_abEfiFirmwareAmd64 -export:g_cbEfiFirmwareAmd64"
+.string "-export:g_abEfiFirmwareX86 -export:g_cbEfiFirmwareX86 -export:g_abEfiFirmwareAmd64 -export:g_cbEfiFirmwareAmd64 -export:g_abEfiFirmwareAmd64CustomRgb -export:g_cbEfiFirmwareAmd64CustomRgb"
 .section .text
 
 #endif
