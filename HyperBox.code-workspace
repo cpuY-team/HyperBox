@@ -1,0 +1,50 @@
+{
+  "folders": [
+    {
+      "name": "HyperBox (Root)",
+      "path": "."
+    },
+    {
+      "name": "VMM (CPU / HM / NEM / IEM)",
+      "path": "src/VBox/VMM"
+    },
+    {
+      "name": "Devices (EFI / VirtIO / GPU / VFIO / Serial)",
+      "path": "src/VBox/Devices"
+    },
+    {
+      "name": "Storage (Media Formats)",
+      "path": "src/VBox/Storage"
+    },
+    {
+      "name": "Additions (Guest Drivers)",
+      "path": "src/VBox/Additions"
+    },
+    {
+      "name": "Frontends (GUI / VBoxManage)",
+      "path": "src/VBox/Frontends"
+    }
+  ],
+  "settings": {
+    "files.watcherExclude": {
+      "**/out/**": true,
+      "**/.git/objects/**": true
+    },
+    "search.exclude": {
+      "**/out/**": true,
+      "**/kBuild/bin/**": true,
+      "**/src/libs/**": false
+    },
+    "editor.tabSize": 4,
+    "editor.insertSpaces": true
+  },
+  "extensions": {
+    "recommendations": [
+      "ms-vscode.cpptools",
+      "ms-vscode.cpptools-extension-pack",
+      "ms-python.python",
+      "ms-vscode-remote.remote-wsl",
+      "ms-vscode-remote.remote-containers"
+    ]
+  }
+}

@@ -1,4 +1,13 @@
-# Oracle VirtualBox
+# HyperBox
+
+**HyperBox** (`cpuY-team/HyperBox`) is an enhanced community fork of **Oracle VirtualBox**.
+
+- **Fork Objectives & Technical Roadmap**: See [ROADMAP.md](./ROADMAP.md) for the full feature checklist (Custom BIOS/EFI, TCG virtualization, CPU/GPU spoofing, expanded VirtIO & guest GPU support, macOS & ARM improvements, multi-arch support, expanded media formats, low-end PC optimization, Linux-only hardware passthrough, AMD Ryzen & Intel P-core/E-core host tuning, Serial Console, and WHPX/Hyper-V optimization).
+- **Dev Environment**: Open in **GitHub Codespaces** / VS Code Dev Containers via [`.devcontainer/devcontainer.json`](./.devcontainer/devcontainer.json), or locally with [`HyperBox.code-workspace`](./HyperBox.code-workspace).
+
+---
+
+# Oracle VirtualBox (Upstream Base)
 
 VirtualBox is a general-purpose full virtualization software for x86_64
 hardware (with version 7.1 additionally for macOS/Arm), targeted at laptop,

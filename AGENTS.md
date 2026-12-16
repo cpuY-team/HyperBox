@@ -1,3 +1,12 @@
+# AGENTS.md — HyperBox (VirtualBox Fork)
+
+> **HyperBox Fork Note**: This repository (`cpuY-team/HyperBox`) is a **Git-based fork** of Oracle VirtualBox (`upstream` = `VirtualBox/virtualbox`).
+> - Use **`git`** (not `svn`) for inspection and diffing.
+> - Consult [`ROADMAP.md`](./ROADMAP.md) for HyperBox's 15 fork objectives, target subsystems, and platform rules (notably: PCIe hardware passthrough is **Linux host only**).
+> - Keep fork changes modular so merging from `upstream/main` stays clean, and follow the VirtualBox coding, security, and build rules below.
+
+---
+
 # AGENTS.md — VirtualBox (`trunk/`)
 
 This file defines how coding agents should work in the VirtualBox source tree.
