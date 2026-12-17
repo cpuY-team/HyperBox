@@ -156,8 +156,9 @@ When a VM boots with **Libreboot Full**, the boot flow is:
 
 ## 6. Verification & Testing
 
-- **Linux (`linux.amd64`, Ubuntu 24.04 / Qt 6.8.3)**:
-  - Full release build, `VBoxDD2.so` SHA-256 verification for embedded firmware, `VBoxManage` extradata round-trips, and 8/8 automated Qt widget tests under `xvfb-run`.
+> [!NOTE]
+> **Platform Testing Status**: HyperBox's rebrand, Custom RGB UEFI, and full Libreboot port have **only been tested on Windows (`win.amd64`)** so far. Linux and macOS runtime testing is not yet verified.
+
 - **Windows 11 (`win.amd64`, MSVC 2022 / Qt 6.8.3 / WHPX NEM driverless)**:
   - Full native Windows build (`Config.kmk` `VBOX_SVN_REV` fork-commit fix verified).
   - Verified PE `ProductName = HyperBox` and live window title `HyperBox - Gestionnaire de machines`.
