@@ -77,6 +77,9 @@
 #include <VBox/vmm/gim.h>
 #include <VBox/vmm/gcm.h>
 #include "VMInternal.h"
+#ifdef VBOX_VMM_TARGET_X86
+# include "CPUMInternal.h"
+#endif
 #include <VBox/vmm/vmcc.h>
 
 #include <VBox/sup.h>
@@ -96,6 +99,16 @@
 #include <iprt/string.h>
 #ifdef RT_OS_DARWIN
 # include <iprt/system.h>
+#endif
+#ifdef RT_OS_WINDOWS
+# include <iprt/win/windows.h>
+#elif defined(RT_OS_LINUX)
+# include <iprt/cpuset.h>
+# include <iprt/file.h>
+#endif
+#if defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)
+# include <iprt/asm-amd64-x86.h>
+# include <iprt/x86.h>
 #endif
 #include <iprt/time.h>
 #include <iprt/thread.h>
@@ -1024,6 +1037,461 @@ static int vmR3InitRing0(PVM pVM)
 
 
 /**
+ * Applies secondary-CCD offload affinity to a non-EMT PDM device/I/O worker
+ * thread when single-CCD EMT pinning + dual-CCD I/O offload is active.
+ */
+DECLHIDDEN(void) vmR3ApplyIoThreadAffinity(PVM pVM)
+{
+    PUVM pUVM = pVM->pUVM;
+    if (!pUVM->vm.s.fAmdIoCcdAffinityActive || !pUVM->vm.s.uAmdIoCcdAffinityMask)
+        return;
+
+#ifdef RT_OS_WINDOWS
+    GROUP_AFFINITY GroupAff;
+    RT_ZERO(GroupAff);
+    GroupAff.Mask  = (KAFFINITY)pUVM->vm.s.uAmdIoCcdAffinityMask;
+    GroupAff.Group = pUVM->vm.s.uAmdIoCcdAffinityGroup;
+    SetThreadGroupAffinity(GetCurrentThread(), &GroupAff, NULL);
+#elif defined(RT_OS_LINUX)
+    RTCPUSET CpuSet;
+    RTCpuSetEmpty(&CpuSet);
+    for (uint32_t iBit = 0; iBit < 64; iBit++)
+        if (pUVM->vm.s.uAmdIoCcdAffinityMask & RT_BIT_64(iBit))
+            RTCpuSetAddByIndex(&CpuSet, (int)iBit);
+    RTThreadSetAffinity(&CpuSet);
+#endif
+}
+
+
+#if (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)) && (defined(RT_OS_WINDOWS) || defined(RT_OS_LINUX))
+/**
+ * Detects multi-CCD AMD Ryzen / Threadripper / EPYC (Zen 1–Zen 6 & X3D) hosts
+ * and makes optimal use of all CCDs:
+ *
+ * - Mode "single" (or "auto" when cCpus <= physical cores in primary CCD):
+ *     Pins all EMT vCPU threads to the primary CCD (preferring the largest L3
+ *     cache CCD, i.e., 96 MiB 3D V-Cache on X3D chips) so every vCPU runs on a
+ *     dedicated physical core with intra-CCD L3 sharing, AND offloads PDM
+ *     device/I/O/VMSVGA/audio/network worker threads to the secondary CCD
+ *     (higher-clock frequency CCD on X3D) so both CCDs run in parallel with
+ *     zero guest L3 cache pollution.
+ *
+ * - Mode "split" (or "auto" when cCpus > physical cores in primary CCD):
+ *     Partitions EMT vCPUs in contiguous blocks across all CCDs (e.g. 16 vCPUs
+ *     on a 5950X/7950X/9950X -> vCPU 0..7 on CCD #0, vCPU 8..15 on CCD #1) so
+ *     both CCDs' physical cores are used in parallel without cross-CCD vCPU
+ *     migration, AND updates guest CPUID 0x8000001D L3 cache sharing to match
+ *     the multi-CCD split.
+ *
+ * Configurable via:
+ *   /VMM/AmdCcdAffinity (bool, default true)
+ *   /VMM/AmdCcdMode     (string: "auto" | "single" | "split" | "off", default "auto")
+ *   /VMM/AmdCcdIndex    (int32_t, default -1 = auto largest L3)
+ *   /VMM/AmdIoCcdOffload (bool, default true)
+ */
+static void vmR3InitAmdCcdAffinity(PVM pVM)
+{
+    PUVM pUVM = pVM->pUVM;
+    pUVM->vm.s.fAmdIoCcdAffinityActive = false;
+    pUVM->vm.s.uAmdIoCcdAffinityMask   = 0;
+    pUVM->vm.s.uAmdIoCcdAffinityGroup  = 0;
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+    {
+        pUVM->aCpus[idCpu].vm.s.fAmdCcdAffinityActive  = false;
+        pUVM->aCpus[idCpu].vm.s.fAppliedAmdCcdAffinity = false;
+        pUVM->aCpus[idCpu].vm.s.uAmdCcdAffinityMask    = 0;
+        pUVM->aCpus[idCpu].vm.s.uAmdCcdAffinityGroup   = 0;
+    }
+
+    if (CPUMGetHostCpuVendor(pVM) != CPUMCPUVENDOR_AMD)
+        return;
+
+    uint32_t const uFamily = RTX86GetCpuFamily(ASMCpuId_EAX(1));
+    if (uFamily != 0x17 && uFamily != 0x19 && uFamily != 0x1a && uFamily != 0x1b)
+        return;
+
+    PCFGMNODE pCfgVmm = CFGMR3GetChild(CFGMR3GetRoot(pVM), "VMM");
+    bool fEnable = true;
+    CFGMR3QueryBoolDef(pCfgVmm, "AmdCcdAffinity", &fEnable, true);
+    if (!fEnable)
+        return;
+
+    char szMode[16];
+    CFGMR3QueryStringDef(pCfgVmm, "AmdCcdMode", szMode, sizeof(szMode), "auto");
+    if (!RTStrICmp(szMode, "off") || !RTStrICmp(szMode, "none"))
+        return;
+
+    bool fIoOffload = true;
+    CFGMR3QueryBoolDef(pCfgVmm, "AmdIoCcdOffload", &fIoOffload, true);
+
+    int32_t iForcedCcd = -1;
+    CFGMR3QueryS32Def(pCfgVmm, "AmdCcdIndex", &iForcedCcd, -1);
+
+    struct AMDCCDDOMAIN
+    {
+        uint64_t uMask;
+        uint32_t cbL3Cache;
+        uint16_t uGroup;
+        uint16_t cLogicalCpus;
+        uint16_t cPhysicalCores;
+        uint16_t uOrigIdx;
+    };
+    AMDCCDDOMAIN aDomains[32];
+    uint32_t cDomains = 0;
+
+# ifdef RT_OS_WINDOWS
+    typedef BOOL (WINAPI *PFNGETLOGPROCINFOEX)(LOGICAL_PROCESSOR_RELATIONSHIP, PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, PDWORD);
+    HMODULE hKernel32 = GetModuleHandleW(L"kernel32.dll");
+    PFNGETLOGPROCINFOEX pfnGetLogProcInfoEx = hKernel32
+        ? (PFNGETLOGPROCINFOEX)GetProcAddress(hKernel32, "GetLogicalProcessorInformationEx") : NULL;
+    if (!pfnGetLogProcInfoEx)
+        return;
+
+    DWORD cbBuf = 0;
+    pfnGetLogProcInfoEx(RelationCache, NULL, &cbBuf);
+    if (cbBuf == 0 || cbBuf > _4M)
+        return;
+
+    uint8_t *pbBuf = (uint8_t *)RTMemTmpAlloc(cbBuf);
+    if (!pbBuf)
+        return;
+
+    if (pfnGetLogProcInfoEx(RelationCache, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)pbBuf, &cbBuf))
+    {
+        DWORD off = 0;
+        while (off + sizeof(DWORD) * 2 <= cbBuf && cDomains < RT_ELEMENTS(aDomains))
+        {
+            PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX pInfo = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(pbBuf + off);
+            if (pInfo->Size == 0 || off + pInfo->Size > cbBuf)
+                break;
+
+            if (   pInfo->Relationship == RelationCache
+                && pInfo->Cache.Level == 3
+                && pInfo->Cache.GroupMask.Mask != 0)
+            {
+                uint64_t const uMask  = (uint64_t)pInfo->Cache.GroupMask.Mask;
+                uint16_t const uGroup = pInfo->Cache.GroupMask.Group;
+                bool fDup = false;
+                for (uint32_t i = 0; i < cDomains; i++)
+                {
+                    if (aDomains[i].uGroup == uGroup && aDomains[i].uMask == uMask)
+                    {
+                        fDup = true;
+                        break;
+                    }
+                }
+                if (!fDup)
+                {
+                    uint16_t cBits = 0;
+                    for (uint64_t m = uMask; m != 0; m &= m - 1)
+                        cBits++;
+                    aDomains[cDomains].uMask          = uMask;
+                    aDomains[cDomains].cbL3Cache      = pInfo->Cache.CacheSize;
+                    aDomains[cDomains].uGroup         = uGroup;
+                    aDomains[cDomains].cLogicalCpus   = cBits;
+                    aDomains[cDomains].cPhysicalCores = 0;
+                    aDomains[cDomains].uOrigIdx       = (uint16_t)cDomains;
+                    cDomains++;
+                }
+            }
+            off += pInfo->Size;
+        }
+    }
+    RTMemTmpFree(pbBuf);
+
+    /* Count actual physical cores inside each L3 CCD domain (handles SMT on/off accurately). */
+    if (cDomains >= 2)
+    {
+        DWORD cbCoreBuf = 0;
+        pfnGetLogProcInfoEx(RelationProcessorCore, NULL, &cbCoreBuf);
+        if (cbCoreBuf > 0 && cbCoreBuf <= _4M)
+        {
+            uint8_t *pbCoreBuf = (uint8_t *)RTMemTmpAlloc(cbCoreBuf);
+            if (pbCoreBuf)
+            {
+                if (pfnGetLogProcInfoEx(RelationProcessorCore, (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)pbCoreBuf, &cbCoreBuf))
+                {
+                    DWORD off = 0;
+                    while (off + sizeof(DWORD) * 2 <= cbCoreBuf)
+                    {
+                        PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX pInfo = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(pbCoreBuf + off);
+                        if (pInfo->Size == 0 || off + pInfo->Size > cbCoreBuf)
+                            break;
+                        if (pInfo->Relationship == RelationProcessorCore && pInfo->Processor.GroupCount >= 1)
+                        {
+                            uint16_t const uGrp = pInfo->Processor.GroupMask[0].Group;
+                            uint64_t const uMsk = (uint64_t)pInfo->Processor.GroupMask[0].Mask;
+                            for (uint32_t i = 0; i < cDomains; i++)
+                            {
+                                if (aDomains[i].uGroup == uGrp && (aDomains[i].uMask & uMsk))
+                                {
+                                    aDomains[i].cPhysicalCores++;
+                                    break;
+                                }
+                            }
+                        }
+                        off += pInfo->Size;
+                    }
+                }
+                RTMemTmpFree(pbCoreBuf);
+            }
+        }
+    }
+
+# elif defined(RT_OS_LINUX)
+    for (uint32_t idCpu = 0; idCpu < 64 && cDomains < RT_ELEMENTS(aDomains); idCpu++)
+    {
+        char szPath[128];
+        char szList[256];
+        RTStrPrintf(szPath, sizeof(szPath), "/sys/devices/system/cpu/cpu%u/cache/index3/shared_cpu_list", idCpu);
+        void  *pvBuf = NULL;
+        size_t cbBuf = 0;
+        if (RT_FAILURE(RTFileReadAll(szPath, &pvBuf, &cbBuf)) || !pvBuf || cbBuf == 0)
+            continue;
+        size_t cbCopy = RT_MIN(cbBuf, sizeof(szList) - 1);
+        memcpy(szList, pvBuf, cbCopy);
+        szList[cbCopy] = '\0';
+        RTFileReadAllFree(pvBuf, cbBuf);
+
+        uint64_t uMask = 0;
+        const char *psz = szList;
+        while (*psz)
+        {
+            while (*psz == ' ' || *psz == ',' || *psz == '\n' || *psz == '\r')
+                psz++;
+            if (!*psz)
+                break;
+            char *pszNext = NULL;
+            uint32_t uFirst = 0;
+            if (RT_FAILURE(RTStrToUInt32Ex(psz, &pszNext, 10, &uFirst)))
+                break;
+            uint32_t uLast = uFirst;
+            psz = pszNext;
+            if (*psz == '-')
+            {
+                psz++;
+                if (RT_FAILURE(RTStrToUInt32Ex(psz, &pszNext, 10, &uLast)))
+                    break;
+                psz = pszNext;
+            }
+            for (uint32_t c = uFirst; c <= uLast && c < 64; c++)
+                uMask |= RT_BIT_64(c);
+        }
+        if (!uMask)
+            continue;
+
+        bool fDup = false;
+        for (uint32_t i = 0; i < cDomains; i++)
+        {
+            if (aDomains[i].uMask == uMask)
+            {
+                fDup = true;
+                break;
+            }
+        }
+        if (fDup)
+            continue;
+
+        uint32_t cbL3 = 0;
+        RTStrPrintf(szPath, sizeof(szPath), "/sys/devices/system/cpu/cpu%u/cache/index3/size", idCpu);
+        if (RT_SUCCESS(RTFileReadAll(szPath, &pvBuf, &cbBuf)) && pvBuf && cbBuf > 0)
+        {
+            cbCopy = RT_MIN(cbBuf, sizeof(szList) - 1);
+            memcpy(szList, pvBuf, cbCopy);
+            szList[cbCopy] = '\0';
+            RTFileReadAllFree(pvBuf, cbBuf);
+            char *pszUnit = NULL;
+            uint32_t uNum = 0;
+            if (RT_SUCCESS(RTStrToUInt32Ex(szList, &pszUnit, 10, &uNum)))
+            {
+                if (pszUnit && (*pszUnit == 'K' || *pszUnit == 'k'))
+                    cbL3 = uNum * _1K;
+                else if (pszUnit && (*pszUnit == 'M' || *pszUnit == 'm'))
+                    cbL3 = uNum * _1M;
+                else
+                    cbL3 = uNum;
+            }
+        }
+
+        /* Count unique physical cores in this CCD via topology/thread_siblings_list. */
+        uint64_t uSeenThreads = 0;
+        uint16_t cPhys = 0;
+        uint16_t cBits = 0;
+        for (uint32_t c = 0; c < 64; c++)
+        {
+            if (!(uMask & RT_BIT_64(c)))
+                continue;
+            cBits++;
+            if (uSeenThreads & RT_BIT_64(c))
+                continue;
+            cPhys++;
+            uSeenThreads |= RT_BIT_64(c);
+            RTStrPrintf(szPath, sizeof(szPath), "/sys/devices/system/cpu/cpu%u/topology/thread_siblings_list", c);
+            if (RT_SUCCESS(RTFileReadAll(szPath, &pvBuf, &cbBuf)) && pvBuf && cbBuf > 0)
+            {
+                cbCopy = RT_MIN(cbBuf, sizeof(szList) - 1);
+                memcpy(szList, pvBuf, cbCopy);
+                szList[cbCopy] = '\0';
+                RTFileReadAllFree(pvBuf, cbBuf);
+                const char *ps = szList;
+                while (*ps)
+                {
+                    while (*ps == ' ' || *ps == ',' || *ps == '\n' || *ps == '\r')
+                        ps++;
+                    if (!*ps)
+                        break;
+                    char *psNext = NULL;
+                    uint32_t uA = 0;
+                    if (RT_FAILURE(RTStrToUInt32Ex(ps, &psNext, 10, &uA)))
+                        break;
+                    uint32_t uB = uA;
+                    ps = psNext;
+                    if (*ps == '-')
+                    {
+                        ps++;
+                        if (RT_FAILURE(RTStrToUInt32Ex(ps, &psNext, 10, &uB)))
+                            break;
+                        ps = psNext;
+                    }
+                    for (uint32_t s = uA; s <= uB && s < 64; s++)
+                        uSeenThreads |= RT_BIT_64(s);
+                }
+            }
+        }
+
+        aDomains[cDomains].uMask          = uMask;
+        aDomains[cDomains].cbL3Cache      = cbL3;
+        aDomains[cDomains].uGroup         = 0;
+        aDomains[cDomains].cLogicalCpus   = cBits;
+        aDomains[cDomains].cPhysicalCores = cPhys;
+        aDomains[cDomains].uOrigIdx       = (uint16_t)cDomains;
+        cDomains++;
+    }
+# endif
+
+    if (cDomains < 2)
+        return;
+
+    /* Fallback if physical core count couldn't be determined. */
+    for (uint32_t i = 0; i < cDomains; i++)
+    {
+        if (aDomains[i].cPhysicalCores == 0 || aDomains[i].cPhysicalCores > aDomains[i].cLogicalCpus)
+            aDomains[i].cPhysicalCores = RT_MAX(1, aDomains[i].cLogicalCpus / 2);
+    }
+
+    /*
+     * Order CCDs so aDomains[0] is the primary CCD (largest L3 cache first ->
+     * 96 MiB 3D V-Cache CCD on asymmetric X3D CPUs, preserving original CCD order
+     * on symmetric dual-CCD Ryzen 5900X/5950X/7900X/7950X/9900X/9950X).
+     */
+    if (iForcedCcd >= 0 && (uint32_t)iForcedCcd < cDomains)
+    {
+        if (iForcedCcd > 0)
+        {
+            AMDCCDDOMAIN Tmp = aDomains[0];
+            aDomains[0] = aDomains[iForcedCcd];
+            aDomains[iForcedCcd] = Tmp;
+        }
+    }
+    else
+    {
+        for (uint32_t i = 0; i + 1 < cDomains; i++)
+        {
+            for (uint32_t j = i + 1; j < cDomains; j++)
+            {
+                if (aDomains[j].cbL3Cache > aDomains[i].cbL3Cache)
+                {
+                    AMDCCDDOMAIN Tmp = aDomains[i];
+                    aDomains[i] = aDomains[j];
+                    aDomains[j] = Tmp;
+                }
+            }
+        }
+    }
+
+    bool const fForceSingle = !RTStrICmp(szMode, "single");
+    bool const fForceSplit  = !RTStrICmp(szMode, "split");
+
+    /*
+     * Policy selection:
+     * - Single-CCD + Secondary-CCD I/O Offload: when forced "single" (and fits in
+     *   logical CPUs of primary CCD) OR in "auto" when cCpus fits in primary CCD's
+     *   physical cores (e.g. 1-8 vCPUs on 16-core dual-CCD, 1-6 vCPUs on 12-core).
+     * - Split-CCD Partitioning: when forced "split" (and cCpus >= 2) OR in "auto"
+     *   when cCpus > primary CCD physical cores (uses physical cores across BOTH
+     *   CCDs without cross-CCD vCPU migration + aligns guest L3 CPUID!).
+     */
+    bool const fUseSingleCcd =
+           !fForceSplit
+        && (   (fForceSingle && pVM->cCpus <= aDomains[0].cLogicalCpus)
+            || (!fForceSingle && pVM->cCpus <= aDomains[0].cPhysicalCores));
+
+    if (fUseSingleCcd)
+    {
+        for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        {
+            pUVM->aCpus[idCpu].vm.s.uAmdCcdAffinityMask   = aDomains[0].uMask;
+            pUVM->aCpus[idCpu].vm.s.uAmdCcdAffinityGroup  = aDomains[0].uGroup;
+            pUVM->aCpus[idCpu].vm.s.fAmdCcdAffinityActive = true;
+        }
+
+        if (fIoOffload)
+        {
+            /* Offload PDM device/AIO/VMSVGA/audio/net threads to secondary CCD (#1). */
+            pUVM->vm.s.uAmdIoCcdAffinityMask   = aDomains[1].uMask;
+            pUVM->vm.s.uAmdIoCcdAffinityGroup  = aDomains[1].uGroup;
+            pUVM->vm.s.fAmdIoCcdAffinityActive = true;
+        }
+
+        LogRel(("VMM: AMD Zen multi-CCD host (%u CCDs): pinning %u EMT vCPU(s) to primary CCD #%u (%uC/%uT, %u MiB L3, grp %u mask %#RX64)%s%s\n",
+                cDomains, pVM->cCpus, aDomains[0].uOrigIdx, aDomains[0].cPhysicalCores, aDomains[0].cLogicalCpus,
+                aDomains[0].cbL3Cache / _1M, aDomains[0].uGroup, aDomains[0].uMask,
+                fIoOffload ? "; offloading PDM I/O & device worker threads to secondary CCD" : "",
+                fIoOffload ? "" : " (I/O offload disabled)"));
+        if (fIoOffload)
+            LogRel(("VMM: AMD Zen dual-CCD I/O offload: PDM worker threads -> CCD #%u (%uC/%uT, %u MiB L3, grp %u mask %#RX64)\n",
+                    aDomains[1].uOrigIdx, aDomains[1].cPhysicalCores, aDomains[1].cLogicalCpus,
+                    aDomains[1].cbL3Cache / _1M, aDomains[1].uGroup, aDomains[1].uMask));
+    }
+    else if (pVM->cCpus >= 2)
+    {
+        /*
+         * Split-CCD partitioning: distribute contiguous vCPU blocks across CCDs so
+         * both/all CCDs' physical cores are utilized in parallel without vCPUs
+         * bouncing across the Infinity Fabric.
+         */
+        uint32_t const cUseCcds = RT_MIN(cDomains, (uint32_t)pVM->cCpus);
+        uint32_t const cBasePerCcd = (uint32_t)pVM->cCpus / cUseCcds;
+        uint32_t const cRem        = (uint32_t)pVM->cCpus % cUseCcds;
+
+        VMCPUID idCur = 0;
+        for (uint32_t iCcd = 0; iCcd < cUseCcds; iCcd++)
+        {
+            uint32_t const cSlice = cBasePerCcd + (iCcd < cRem ? 1U : 0U);
+            VMCPUID const  idFirst = idCur;
+            for (uint32_t k = 0; k < cSlice && idCur < pVM->cCpus; k++, idCur++)
+            {
+                pUVM->aCpus[idCur].vm.s.uAmdCcdAffinityMask   = aDomains[iCcd].uMask;
+                pUVM->aCpus[idCur].vm.s.uAmdCcdAffinityGroup  = aDomains[iCcd].uGroup;
+                pUVM->aCpus[idCur].vm.s.fAmdCcdAffinityActive = true;
+            }
+            LogRel(("VMM: AMD Zen split-CCD: EMT vCPU %u..%u -> CCD #%u (%uC/%uT, %u MiB L3, grp %u mask %#RX64)\n",
+                    idFirst, idCur - 1, aDomains[iCcd].uOrigIdx, aDomains[iCcd].cPhysicalCores, aDomains[iCcd].cLogicalCpus,
+                    aDomains[iCcd].cbL3Cache / _1M, aDomains[iCcd].uGroup, aDomains[iCcd].uMask));
+        }
+
+        /* Expose matching multi-CCD L3 cache sharing count to the guest OS scheduler
+         * when evenly partitioned into power-of-2 vCPU blocks (AMD APM APIC-ID shift rule). */
+# ifdef VBOX_VMM_TARGET_X86
+        if (cRem == 0 && cBasePerCcd > 0 && RT_IS_POWER_OF_TWO(cBasePerCcd))
+            cpumR3SetAmdL3CacheSharing(pVM, cBasePerCcd);
+# endif
+    }
+}
+#endif
+
+
+/**
  * Do init completed notifications.
  *
  * @returns VBox status code.
@@ -1039,6 +1507,11 @@ static int vmR3InitDoCompleted(PVM pVM, VMINITCOMPLETED enmWhat)
         rc = NEMR3InitCompleted(pVM, enmWhat);
     if (RT_SUCCESS(rc))
         rc = PGMR3InitCompleted(pVM, enmWhat);
+#if (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)) && (defined(RT_OS_WINDOWS) || defined(RT_OS_LINUX))
+    /* Run AMD multi-CCD policy before CPUMR3InitCompleted so split-CCD guest L3 CPUID updates are logged cleanly. */
+    if (enmWhat == VMINITCOMPLETED_RING3 && RT_SUCCESS(rc))
+        vmR3InitAmdCcdAffinity(pVM);
+#endif
     if (RT_SUCCESS(rc))
         rc = CPUMR3InitCompleted(pVM, enmWhat);
     if (RT_SUCCESS(rc))

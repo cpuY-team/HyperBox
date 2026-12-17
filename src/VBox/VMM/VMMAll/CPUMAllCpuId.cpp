@@ -441,7 +441,20 @@ VMMDECL(CPUMMICROARCH) CPUMCpuIdDetermineX86MicroarchEx(CPUMCPUVENDOR enmVendor,
             case 0x16:
                 return kCpumMicroarch_AMD_Jaguar;
             case 0x17:
+                if (bModel >= 0x30)
+                    return kCpumMicroarch_AMD_Zen2_Ryzen;
                 return kCpumMicroarch_AMD_Zen_Ryzen;
+            case 0x19:
+                /* Zen 4 / Zen 4c: EPYC Genoa (10h-1Fh), Ryzen 7000/8000 (60h-FFh).
+                 * Zen 3 / Zen 3+: EPYC Milan (00h-0Fh), Ryzen 5000/6000 (20h-5Fh). */
+                if (   (bModel >= 0x10 && bModel <= 0x1f)
+                    || bModel >= 0x60)
+                    return kCpumMicroarch_AMD_Zen4_Ryzen;
+                return kCpumMicroarch_AMD_Zen3_Ryzen;
+            case 0x1a:
+                return kCpumMicroarch_AMD_Zen5_Ryzen;
+            case 0x1b:
+                return kCpumMicroarch_AMD_Zen6_Ryzen;
         }
         return kCpumMicroarch_AMD_Unknown;
     }
@@ -842,6 +855,11 @@ VMMDECL(const char *) CPUMMicroarchName(CPUMMICROARCH enmMicroarch)
         CASE_RET_STR(kCpumMicroarch_AMD_16h_First);
 
         CASE_RET_STR(kCpumMicroarch_AMD_Zen_Ryzen);
+        CASE_RET_STR(kCpumMicroarch_AMD_Zen2_Ryzen);
+        CASE_RET_STR(kCpumMicroarch_AMD_Zen3_Ryzen);
+        CASE_RET_STR(kCpumMicroarch_AMD_Zen4_Ryzen);
+        CASE_RET_STR(kCpumMicroarch_AMD_Zen5_Ryzen);
+        CASE_RET_STR(kCpumMicroarch_AMD_Zen6_Ryzen);
 
         CASE_RET_STR(kCpumMicroarch_AMD_Unknown);
 

@@ -12,8 +12,8 @@
 | 2 | [Serial Console](#2-serial-console) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
 | 3 | [Custom GPU / CPU (Spoofing)](#3-custom-gpu--cpu-spoofing) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
 | 4 | [Expanded Media Format Support](#4-expanded-media-format-support-ajout-de-plus-de-support-de-média) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
-| 5 | [WHPX / Hyper-V Optimization](#5-whpx--hyper-v-optimization-opti-whcihyper-v) | Windows Host | Phase 1 — Host Perf | `[ ]` Planned |
-| 6 | [AMD Ryzen Host Optimization](#6-amd-ryzen-host-optimization-opti-ryzen-host) | All Hosts (AMD) | Phase 1 — Host Perf | `[ ]` Planned |
+| 5 | [WHPX / Hyper-V Optimization](#5-whpx--hyper-v-optimization-opti-whcihyper-v) | Windows Host | Phase 1 — Host Perf | `[~]` In Progress |
+| 6 | [AMD Ryzen Host Optimization](#6-amd-ryzen-host-optimization-opti-ryzen-host) | All Hosts (AMD) | Phase 1 — Host Perf | `[~]` In Progress |
 | 7 | [Intel P-core / E-core Management](#7-intel-p-core--e-core-management-gestion-pcore-ecore-intel) | All Hosts (Intel Hybrid) | Phase 1 — Host Perf | `[ ]` Planned |
 | 8 | [Low-End PC Performance Optimization](#8-low-end-pc-performance-optimization-opti-perf-pour-pc-pas-puissant) | All Hosts | Phase 2 — Performance & UX | `[ ]` Planned |
 | 9 | [Expanded VirtIO Support](#9-expanded-virtio-support-ajout-support-virtio) | All Hosts / Guests | Phase 2 — Virtual Devices | `[ ]` Planned |
@@ -97,6 +97,9 @@
   - `src/VBox/VMM/VMMR3/target-armv8/NEMR3Native-win-armv8.cpp`
   - `src/VBox/VMM/VMMR3/EMR3Nem.cpp`
 - **Milestones**:
+  - [x] Pre-populate WHPX guest RAM / VRAM / ROM GPA ranges via `WHvAdviseGpaRange(WHvAdviseGpaRangeCodePopulate)` to eliminate lazy NPT cold-boot stalls (~7.5× faster 4 GB cold start).
+  - [x] Direct read-only MMIO2 backing (QEMU `pflash`-style) for EFI NVRAM flash (`DevEFI.cpp` / `FlashCore.cpp`), eliminating 518,000+ `ExitMemUnmapped` WHPX exits during `FaultTolerantWriteDxe` (>60× faster UEFI NVRAM scan).
+  - [x] Implement full `nemR3NativeReset` / `nemR3NativeResetCpu` vCPU state & pending-event/activity clearing to fix WHPX reboot freezes.
   - [ ] Benchmark & profile VM-exit hot paths under WHPX (I/O, MMIO, APIC, CR/MSR exits).
   - [ ] Optimize WHPX register batching, APIC virtualization, and dirty-page / memory mapping operations.
   - [ ] Improve Hyper-V enlightenments and nested virtualization stability on Windows 11+.
@@ -111,9 +114,12 @@
   - `src/VBox/VMM/VMMR3/CPUMR3Host-x86.cpp`
   - `src/VBox/Runtime/` (host topology & thread affinity APIs)
 - **Milestones**:
-  - [ ] Detect AMD CCD/CCX & L3 cache domains (including asymmetric 3D V-Cache CCDs) on Windows and Linux.
-  - [ ] Keep a VM's vCPUs pinned within a single CCD by default when vCPU count fits, avoiding cross-CCD Infinity Fabric latency.
-  - [ ] Expose accurate guest cache/NUMA topology and optimize SVM/NPT/AVIC paths where supported.
+  - [x] Add AMD Zen 2 / Zen 3 / Zen 4 / Zen 5 / Zen 6 (Family `17h`/`19h`/`1Ah`/`1Bh`) microarchitecture detection, sanitize `CPUID 0x80000021` (`LFENCE_ALWAYS_SERIALIZING`, `FSRS`/`FSRC`, `SRSO_NO`), expose `FP256` / `CLZERO` / `XSaveErPtr`, and auto-guard Zen 5 `RDSEED` erratum (`AMD-SB-7055`).
+  - [x] Fix broken virtualized `VMSAVE`/`VMLOAD` (VLS) on Zen 4/5/6: wire up per-VM `--virt-vmsave-vmload` in `ConsoleImplConfigX86.cpp`, disable `SvmVirtVmsaveVmload` by default on Zen 4/5/6 hosts, and enable SVM pause filtering by default on multi-vCPU Zen 2–6 hosts.
+  - [x] Detect AMD CCD/CCX & L3 cache domains (including asymmetric 3D V-Cache CCDs) on Windows and Linux (`VMR3.cpp`).
+  - [x] Keep a VM's vCPUs pinned within a single CCD (preferring the largest L3 / 3D V-Cache CCD) while offloading PDM device/I/O/VMSVGA worker threads to the secondary CCD when `cCpus` fits in one CCD's physical cores.
+  - [x] Partition larger VMs (`cCpus > physical cores/CCD`) across both/all CCDs in contiguous vCPU blocks with matching guest `CPUID 0x8000001D` L3 cache domain topology.
+  - [ ] Optimize SVM AVIC / x2AVIC paths where supported by host firmware.
 
 ---
 

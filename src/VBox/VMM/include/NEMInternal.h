@@ -274,6 +274,14 @@ typedef struct NEM
     bool                        fXsaveSupported: 1;
     /** Flag whether the compacting form of XSAVE is used. */
     bool                        fXsaveComp: 1;
+    /** Copy of WHV_CAPABILITY::GpaRangePopulateFlags.Prefetch. */
+    bool                        fGpaRangePopulatePrefetch : 1;
+    /** Copy of WHV_CAPABILITY::GpaRangePopulateFlags.AvoidHardFaults. */
+    bool                        fGpaRangePopulateAvoidHardFaults : 1;
+    /** Whether to pre-populate GPA ranges with WHvAdviseGpaRange. */
+    bool                        fGpaRangePopulate : 1;
+    /** Whether we already logged a WHvAdviseGpaRange failure. */
+    bool                        fLoggedGpaRangePopulateFailure : 1;
 #  ifdef NEM_WIN_WITH_A20
     /** Set if we've started more than one CPU and cannot mess with A20. */
     bool                        fA20Fixed : 1;

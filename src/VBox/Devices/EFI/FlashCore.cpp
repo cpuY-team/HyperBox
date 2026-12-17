@@ -60,7 +60,7 @@
 #define FLASH_CMD_READ_ID               0x90
 #define FLASH_CMD_ERASE_SUS_RES         0xB0
 #define FLASH_CMD_ERASE_CONFIRM         0xD0
-#define FLASH_CMD_ARRAY_READ            0xFF
+/* FLASH_CMD_ARRAY_READ (0xFF) is defined in FlashCore.h. */
 /** @} */
 
 /** @name Status register bits.
@@ -398,13 +398,37 @@ DECLHIDDEN(VBOXSTRICTRC) flashRead(PFLASHCORE pThis, uint32_t off, void *pv, siz
  * @param   cbFlash             Size of the flash device in bytes.
  * @param   cbBlock             Size of a flash block.
  */
+DECLHIDDEN(int) flashR3InitWithBacking(PFLASHCORE pThis, PPDMDEVINS pDevIns, uint16_t idFlashDev, uint32_t cbFlash,
+                                       uint16_t cbBlock, uint8_t *pbFlash)
+{
+    RT_NOREF(pDevIns);
+    AssertPtrReturn(pbFlash, VERR_INVALID_POINTER);
+
+    pThis->u16FlashId       = idFlashDev;
+    pThis->cbBlockSize      = cbBlock;
+    pThis->cbFlashSize      = cbFlash;
+    pThis->fExternalBacking = true;
+#ifdef FLASH_WITH_RZ_READ_CACHE_SIZE
+    pThis->offCache         = UINT32_MAX;
+#endif
+    pThis->pbFlash          = pbFlash;
+
+    /* Default value for empty flash. */
+    memset(pThis->pbFlash, 0xff, pThis->cbFlashSize);
+
+    /* Reset the dynamic state. */
+    flashR3Reset(pThis);
+    return VINF_SUCCESS;
+}
+
 DECLHIDDEN(int) flashR3Init(PFLASHCORE pThis, PPDMDEVINS pDevIns, uint16_t idFlashDev, uint32_t cbFlash, uint16_t cbBlock)
 {
-    pThis->u16FlashId  = idFlashDev;
-    pThis->cbBlockSize = cbBlock;
-    pThis->cbFlashSize = cbFlash;
+    pThis->u16FlashId       = idFlashDev;
+    pThis->cbBlockSize      = cbBlock;
+    pThis->cbFlashSize      = cbFlash;
+    pThis->fExternalBacking = false;
 #ifdef FLASH_WITH_RZ_READ_CACHE_SIZE
-    pThis->offCache    = UINT32_MAX;
+    pThis->offCache         = UINT32_MAX;
 #endif
 
     /* Set up the flash data. */
@@ -430,9 +454,11 @@ DECLHIDDEN(void) flashR3Destruct(PFLASHCORE pThis, PPDMDEVINS pDevIns)
 {
     if (pThis->pbFlash)
     {
-        PDMDevHlpMMHeapFree(pDevIns, pThis->pbFlash);
+        if (!pThis->fExternalBacking)
+            PDMDevHlpMMHeapFree(pDevIns, pThis->pbFlash);
         pThis->pbFlash = NULL;
     }
+    pThis->fExternalBacking = false;
 }
 
 /**

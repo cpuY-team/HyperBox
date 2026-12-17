@@ -242,7 +242,12 @@ typedef enum CPUMMICROARCH
     kCpumMicroarch_AMD_16h_End,
 
     kCpumMicroarch_AMD_Zen_First,
-    kCpumMicroarch_AMD_Zen_Ryzen = kCpumMicroarch_AMD_Zen_First,
+    kCpumMicroarch_AMD_Zen_Ryzen = kCpumMicroarch_AMD_Zen_First, /**< Family 17h Models 00h-2Fh (Zen / Zen+). */
+    kCpumMicroarch_AMD_Zen2_Ryzen,          /**< Family 17h Models 30h-FFh (Zen 2: Ryzen 3000/4000, EPYC Rome). */
+    kCpumMicroarch_AMD_Zen3_Ryzen,          /**< Family 19h Models 00h-0Fh, 20h-5Fh (Zen 3 / Zen 3+: Ryzen 5000/6000, EPYC Milan). */
+    kCpumMicroarch_AMD_Zen4_Ryzen,          /**< Family 19h Models 10h-1Fh, 60h-FFh (Zen 4 / Zen 4c: Ryzen 7000/8000, EPYC Genoa/Bergamo). */
+    kCpumMicroarch_AMD_Zen5_Ryzen,          /**< Family 1Ah (Zen 5 / Zen 5c: Ryzen 9000, Ryzen AI 300, EPYC Turin). */
+    kCpumMicroarch_AMD_Zen6_Ryzen,          /**< Family 1Bh (Zen 6 / Zen 6c). */
     kCpumMicroarch_AMD_Zen_End,
 
     kCpumMicroarch_AMD_Unknown,

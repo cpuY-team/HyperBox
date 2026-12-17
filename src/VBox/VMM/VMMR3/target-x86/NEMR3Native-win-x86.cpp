@@ -207,6 +207,7 @@ static decltype(WHvGetPartitionProperty) *          g_pfnWHvGetPartitionProperty
 static decltype(WHvSetPartitionProperty) *          g_pfnWHvSetPartitionProperty;
 static decltype(WHvMapGpaRange) *                   g_pfnWHvMapGpaRange;
 static decltype(WHvUnmapGpaRange) *                 g_pfnWHvUnmapGpaRange;
+static decltype(WHvAdviseGpaRange) *                g_pfnWHvAdviseGpaRange;
 static decltype(WHvTranslateGva) *                  g_pfnWHvTranslateGva;
 static decltype(WHvQueryGpaRangeDirtyBitmap) *      g_pfnWHvQueryGpaRangeDirtyBitmap;
 static decltype(WHvCreateVirtualProcessor) *        g_pfnWHvCreateVirtualProcessor;
@@ -276,6 +277,7 @@ static const struct
     NEM_WIN_IMPORT(0, false, WHvSetPartitionProperty),
     NEM_WIN_IMPORT(0, false, WHvMapGpaRange),
     NEM_WIN_IMPORT(0, false, WHvUnmapGpaRange),
+    NEM_WIN_IMPORT(0, true,  WHvAdviseGpaRange), /* since 19H1 */
     NEM_WIN_IMPORT(0, false, WHvTranslateGva),
     NEM_WIN_IMPORT(0, true,  WHvQueryGpaRangeDirtyBitmap),
     NEM_WIN_IMPORT(0, false, WHvCreateVirtualProcessor),
@@ -358,6 +360,7 @@ static const HV_X64_INTERCEPT_MESSAGE_HEADER *g_pX64MsgHdr;
 # define WHvSetPartitionProperty                    g_pfnWHvSetPartitionProperty
 # define WHvMapGpaRange                             g_pfnWHvMapGpaRange
 # define WHvUnmapGpaRange                           g_pfnWHvUnmapGpaRange
+# define WHvAdviseGpaRange                          g_pfnWHvAdviseGpaRange
 # define WHvTranslateGva                            g_pfnWHvTranslateGva
 # define WHvQueryGpaRangeDirtyBitmap                g_pfnWHvQueryGpaRangeDirtyBitmap
 # define WHvCreateVirtualProcessor                  g_pfnWHvCreateVirtualProcessor
@@ -894,6 +897,8 @@ static int nemR3WinInitCheckCapabilities(PVM pVM, PRTERRINFO pErrInfo)
         const uint32_t fKnown = RT_BIT_32(2) - 1U;
         if (Caps.GpaRangePopulateFlags.AsUINT32 & ~fKnown)
             NEM_LOG_REL_CAP_SUB_EX("Unknown GPA Range Population flags", "%#RX32", Caps.GpaRangePopulateFlags.AsUINT32 & ~fKnown);
+        pVM->nem.s.fGpaRangePopulatePrefetch        = RT_BOOL(Caps.GpaRangePopulateFlags.Prefetch);
+        pVM->nem.s.fGpaRangePopulateAvoidHardFaults = RT_BOOL(Caps.GpaRangePopulateFlags.AvoidHardFaults);
     }
     else
         LogRel(("NEM: Warning! WHvGetCapability/WHvCapabilityCodeGpaRangePopulateFlags failed: %Rhrc (Last=%#x/%u)",
@@ -2111,6 +2116,12 @@ DECLHIDDEN(int) nemR3NativeInit(PVM pVM, bool fFallback, bool fForced)
 #ifdef NEM_WIN_WITH_A20
     pVM->nem.s.fA20Enabled = true;
 #endif
+    {
+        PCFGMNODE pCfgNem = CFGMR3GetChild(CFGMR3GetRoot(pVM), "NEM");
+        bool fGpaRangePopulate = true;
+        CFGMR3QueryBoolDef(pCfgNem, "GpaRangePopulate", &fGpaRangePopulate, true);
+        pVM->nem.s.fGpaRangePopulate = fGpaRangePopulate;
+    }
 #if 0
     for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
     {
@@ -2485,32 +2496,134 @@ DECLHIDDEN(int) nemR3NativeTerm(PVM pVM)
 }
 
 
+/**
+ * Pre-populates a mapped GPA range in Hyper-V's nested page tables using
+ * WHvAdviseGpaRange(WHvAdviseGpaRangeCodePopulate) so guest firmware/OS boot
+ * does not stall on millions of lazy 4 KB NPT faults.
+ */
+static void nemR3WinPopulateGpaRange(PVM pVM, RTGCPHYS GCPhys, RTGCPHYS cb, WHV_MEMORY_ACCESS_TYPE enmAccess)
+{
+    if (   !pVM->nem.s.fGpaRangePopulate
+        || !g_pfnWHvAdviseGpaRange
+        || !cb)
+        return;
+
+    WHV_ADVISE_GPA_RANGE Advice;
+    RT_ZERO(Advice);
+    Advice.Populate.Flags.Prefetch        = pVM->nem.s.fGpaRangePopulatePrefetch ? 1 : 0;
+    Advice.Populate.Flags.AvoidHardFaults = 0;
+    Advice.Populate.AccessType            = enmAccess;
+
+    uint64_t const uNsStart   = RTTimeNanoTS();
+    RTGCPHYS const cbChunkMax = _64M;
+    RTGCPHYS       off        = 0;
+    while (off < cb)
+    {
+        WHV_MEMORY_RANGE_ENTRY Range;
+        Range.GuestAddress = GCPhys + off;
+        Range.SizeInBytes  = RT_MIN(cb - off, cbChunkMax);
+
+        HRESULT const hrc = WHvAdviseGpaRange(pVM->nem.s.hPartition, &Range, 1,
+                                              WHvAdviseGpaRangeCodePopulate, &Advice, sizeof(Advice));
+        if (FAILED(hrc))
+        {
+            if (!pVM->nem.s.fLoggedGpaRangePopulateFailure)
+            {
+                pVM->nem.s.fLoggedGpaRangePopulateFailure = true;
+                LogRel(("NEM: WHvAdviseGpaRange(Populate, %RGp LB %RGp) failed: %Rhrc (Last=%#x/%u) - falling back to lazy NPT population\n",
+                        Range.GuestAddress, (RTGCPHYS)Range.SizeInBytes, hrc, RTNtLastStatusValue(), RTNtLastErrorValue()));
+            }
+            return;
+        }
+        off += Range.SizeInBytes;
+    }
+
+    if (cb >= _16M)
+        LogRel(("NEM: Pre-populated GPA range %RGp LB %RGp in %RU64 ms (Prefetch=%u)\n",
+                GCPhys, cb, (RTTimeNanoTS() - uNsStart) / RT_NS_1MS, Advice.Populate.Flags.Prefetch));
+}
+
+
 DECLHIDDEN(void) nemR3NativeReset(PVM pVM)
 {
 #if 0
     /* Unfix the A20 gate. */
     pVM->nem.s.fA20Fixed = false;
-#else
-    RT_NOREF(pVM);
 #endif
+    /*
+     * Reset Hyper-V virtual processor control/activity/interrupt state on every
+     * vCPU so a guest-initiated or external reboot never leaves a vCPU stuck in
+     * HaltSuspend / IdleSuspend / StartupSuspend or with stale pending events.
+     */
+    for (VMCPUID idCpu = 0; idCpu < pVM->cCpus; idCpu++)
+        nemR3NativeResetCpu(pVM->apCpusR3[idCpu], false /*fInitIpi*/);
 }
 
 
 DECLHIDDEN(void) nemR3NativeResetCpu(PVMCPU pVCpu, bool fInitIpi)
 {
+    PVM pVM = pVCpu->CTX_SUFF(pVM);
 #ifdef NEM_WIN_WITH_A20
     /* Lock the A20 gate if INIT IPI, make sure it's enabled.  */
     if (fInitIpi && pVCpu->idCpu > 0)
     {
-        PVM pVM = pVCpu->CTX_SUFF(pVM);
         if (!pVM->nem.s.fA20Enabled)
             nemR3NativeNotifySetA20(pVCpu, true);
         pVM->nem.s.fA20Enabled = true;
         pVM->nem.s.fA20Fixed   = true;
     }
 #else
-    RT_NOREF(pVCpu, fInitIpi);
+    RT_NOREF(fInitIpi);
 #endif
+
+    /* Reset per-vCPU software tracking state and force full architectural state sync. */
+    pVCpu->nem.s.fCurrentInterruptWindows = 0;
+    pVCpu->nem.s.fDesiredInterruptWindows = 0;
+    pVCpu->nem.s.bTpr                     = 0;
+    pVCpu->nem.s.fLastInterruptShadow     = false;
+    pVCpu->nem.s.fIrqWindowRegistered     = false;
+    pVCpu->nem.s.fClearHaltSuspend        = false;
+    pVCpu->nem.s.fClearTrapFlag           = false;
+    pVCpu->nem.s.enmExitReason            = WHvRunVpExitReasonNone;
+    pVCpu->cpum.GstCtx.fExtrn             = 0;
+
+    /*
+     * Clear stale Hyper-V pending interruption/event, interrupt shadow,
+     * deliverability notifications, and internal activity state (HaltSuspend,
+     * IdleSuspend, StartupSuspend). Without clearing InternalActivityState on
+     * reboot, a BSP that was in HLT when reset occurred remains HaltSuspended
+     * with RFLAGS.IF=0 at the reset vector and freezes indefinitely.
+     */
+    if (pVM->nem.s.hPartition && pVM->nem.s.fCreatedEmts)
+    {
+        WHV_REGISTER_NAME  aResetRegs[5];
+        WHV_REGISTER_VALUE aZeroVals[5];
+        RT_ZERO(aZeroVals);
+        uint32_t cRegs = 0;
+
+        aResetRegs[cRegs++] = WHvRegisterPendingInterruption;
+        aResetRegs[cRegs++] = WHvRegisterPendingEvent;
+        aResetRegs[cRegs++] = WHvRegisterInterruptState;
+        aResetRegs[cRegs++] = WHvX64RegisterDeliverabilityNotifications;
+        /* InternalActivityState is only writable when Hyper-V Local APIC emulation is active. */
+        if (pVM->nem.s.fLocalApicEmulation)
+            aResetRegs[cRegs++] = WHvRegisterInternalActivityState;
+
+        HRESULT hrc = WHvSetVirtualProcessorRegisters(pVM->nem.s.hPartition, pVCpu->idCpu,
+                                                      aResetRegs, cRegs, aZeroVals);
+        if (FAILED(hrc))
+        {
+            /* Fall back to clearing one register at a time on older Windows builds. */
+            for (uint32_t i = 0; i < cRegs; i++)
+            {
+                HRESULT const hrcOne = WHvSetVirtualProcessorRegisters(pVM->nem.s.hPartition, pVCpu->idCpu,
+                                                                       &aResetRegs[i], 1, &aZeroVals[i]);
+                if (FAILED(hrcOne))
+                    LogRelMax(8, ("NEM/CPU%u: Reset register %#x failed: %Rhrc (Last=%#x/%u)\n",
+                                  pVCpu->idCpu, aResetRegs[i], hrcOne, RTNtLastStatusValue(), RTNtLastErrorValue()));
+            }
+        }
+    }
 }
 
 
@@ -5659,7 +5772,10 @@ VMMR3_INT_DECL(int) NEMR3NotifyPhysRamRegister(PVM pVM, RTGCPHYS GCPhys, RTGCPHY
                                      WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagWrite | WHvMapGpaRangeFlagExecute);
         STAM_REL_PROFILE_STOP(&pVM->nem.s.StatProfMapGpaRange, a);
         if (SUCCEEDED(hrc))
+        {
             *pu2State = NEM_WIN_PAGE_STATE_WRITABLE;
+            nemR3WinPopulateGpaRange(pVM, GCPhys, cb, WHvMemoryAccessWrite);
+        }
         else
         {
             LogRel(("NEMR3NotifyPhysRamRegister: GCPhys=%RGp LB %RGp pvR3=%p hrc=%Rhrc (%#x) Last=%#x/%u\n",
@@ -5721,7 +5837,10 @@ VMMR3_INT_DECL(int) NEMR3NotifyPhysMmioExMapEarly(PVM pVM, RTGCPHYS GCPhys, RTGC
         HRESULT hrc = WHvMapGpaRange(pVM->nem.s.hPartition, pvMmio2, GCPhys, cb, fWHvFlags);
         STAM_REL_PROFILE_STOP(&pVM->nem.s.StatProfMapGpaRange, a);
         if (SUCCEEDED(hrc))
+        {
             *pu2State = NEM_WIN_PAGE_STATE_WRITABLE;
+            nemR3WinPopulateGpaRange(pVM, GCPhys, cb, WHvMemoryAccessWrite);
+        }
         else
         {
             LogRel(("NEMR3NotifyPhysMmioExMapEarly: GCPhys=%RGp LB %RGp fFlags=%#x pvMmio2=%p fWHvFlags=%#x: Map -> hrc=%Rhrc (%#x) Last=%#x/%u\n",
@@ -5879,7 +5998,10 @@ VMMR3_INT_DECL(int)  NEMR3NotifyPhysRomRegisterLate(PVM pVM, RTGCPHYS GCPhys, RT
     HRESULT hrc = WHvMapGpaRange(pVM->nem.s.hPartition, pvPages, GCPhys, cb, WHvMapGpaRangeFlagRead | WHvMapGpaRangeFlagExecute);
     STAM_REL_PROFILE_STOP(&pVM->nem.s.StatProfMapGpaRange, a);
     if (SUCCEEDED(hrc))
+    {
         *pu2State = NEM_WIN_PAGE_STATE_READABLE;
+        nemR3WinPopulateGpaRange(pVM, GCPhys, cb, WHvMemoryAccessRead);
+    }
     else
     {
         LogRel(("nemR3NativeNotifyPhysRomRegisterEarly: GCPhys=%RGp LB %RGp pvPages=%p fFlags=%#x hrc=%Rhrc (%#x) Last=%#x/%u\n",

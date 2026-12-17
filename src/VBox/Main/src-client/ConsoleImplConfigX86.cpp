@@ -909,10 +909,17 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
         hrc = platformX86->GetHWVirtExProperty(HWVirtExPropertyType_UnrestrictedExecution, &fEnableUX); H();
         InsertConfigInteger(pHM, "EnableUX", fEnableUX);
 
-        /* Virtualized VMSAVE/VMLOAD (AMD-V) */
-        BOOL fVirtVmsaveVmload = true;
-        hrc = host->GetProcessorFeature(ProcessorFeature_VirtVmsaveVmload, &fVirtVmsaveVmload);     H();
-        InsertConfigInteger(pHM, "SvmVirtVmsaveVmload", fVirtVmsaveVmload);
+        /* Virtualized VMSAVE/VMLOAD (AMD-V)
+         * Honor both host CPU support and the per-VM --virt-vmsave-vmload setting.
+         * Only write SvmVirtVmsaveVmload=0 when disabled so HMR3 can safely apply
+         * its AMD Zen 4/5/6 default-off VLS erratum safeguard unless explicitly
+         * forced via VBoxInternal/HM/SvmVirtVmsaveVmload. */
+        BOOL fHostVirtVmsaveVmload = false;
+        hrc = host->GetProcessorFeature(ProcessorFeature_VirtVmsaveVmload, &fHostVirtVmsaveVmload); H();
+        BOOL fVmVirtVmsaveVmload = true;
+        hrc = platformX86->GetHWVirtExProperty(HWVirtExPropertyType_VirtVmsaveVmload, &fVmVirtVmsaveVmload); H();
+        if (!fHostVirtVmsaveVmload || !fVmVirtVmsaveVmload)
+            InsertConfigInteger(pHM, "SvmVirtVmsaveVmload", 0);
 
         /* Indirect branch prediction boundraries. */
         BOOL fIBPBOnVMExit = false;

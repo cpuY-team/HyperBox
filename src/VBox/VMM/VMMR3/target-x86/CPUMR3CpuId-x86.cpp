@@ -42,6 +42,9 @@
 #include <VBox/err.h>
 #if defined(RT_ARCH_X86) || defined(RT_ARCH_AMD64)
 # include <iprt/asm-amd64-x86.h>
+# ifdef _MSC_VER
+#  include <immintrin.h>
+# endif
 #endif
 #include <iprt/ctype.h>
 #include <iprt/mem.h>
@@ -1287,6 +1290,38 @@ static PCPUMCPUIDLEAF cpumR3CpuIdMakeSingleLeaf(PCPUM pCpum, PCPUMCPUIDLEAF pLea
  * @param   pCpum       The CPUM instance data.
  * @param   pConfig     The CPUID configuration we've read from CFGM.
  */
+#if defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)
+/**
+ * Detects the AMD Zen 5 (Family 1Ah / Ryzen 9000) unpatched AGESA RDSEED erratum
+ * (AMD-SB-7055), where 32-bit RDSEED returns 0 with CF=1 instead of entropy.
+ * On healthy hardware 64 consecutive zero outputs have probability 2^-2048.
+ */
+static bool cpumR3IsAmdZen5RdSeedBroken(void)
+{
+    uint32_t cSuccess = 0;
+    for (uint32_t i = 0; i < 256 && cSuccess < 64; i++)
+    {
+        uint32_t uVal = 0;
+        int fOk = 0;
+# if defined(_MSC_VER)
+        fOk = _rdseed32_step(&uVal);
+# elif defined(__GNUC__) || defined(__clang__)
+        __asm__ __volatile__("rdseed %0; setc %b1" : "=r"(uVal), "=q"(fOk) : "1"(0) : "cc");
+# else
+        return false;
+# endif
+        if (fOk)
+        {
+            if (uVal != 0)
+                return false;
+            cSuccess++;
+        }
+    }
+    return cSuccess == 64;
+}
+#endif
+
+
 static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
 {
 #define PORTABLE_CLEAR_BITS_WHEN(Lvl, a_pLeafReg, FeatNm, fMask, uValue) \
@@ -1908,7 +1943,7 @@ static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
                     PORTABLE_DISABLE_FEATURE_BIT(    1, pCurLeaf->uEbx, AVX512F,    X86_CPUID_STEXT_FEATURE_EBX_AVX512F);
                     PORTABLE_DISABLE_FEATURE_BIT_CFG(1, pCurLeaf->uEbx, RDSEED,     X86_CPUID_STEXT_FEATURE_EBX_RDSEED, pConfig->enmRdSeed);
                     PORTABLE_DISABLE_FEATURE_BIT_CFG(1, pCurLeaf->uEbx, ADX,        X86_CPUID_STEXT_FEATURE_EBX_ADX, pConfig->enmAdx);
-                    PORTABLE_DISABLE_FEATURE_BIT_CFG(1, pCurLeaf->uEbx, CLFLUSHOPT, X86_CPUID_STEXT_FEATURE_EBX_RDSEED, pConfig->enmCLFlushOpt);
+                    PORTABLE_DISABLE_FEATURE_BIT_CFG(1, pCurLeaf->uEbx, CLFLUSHOPT, X86_CPUID_STEXT_FEATURE_EBX_CLFLUSHOPT, pConfig->enmCLFlushOpt);
                     PORTABLE_DISABLE_FEATURE_BIT(    1, pCurLeaf->uEbx, AVX512PF,   X86_CPUID_STEXT_FEATURE_EBX_AVX512PF);
                     PORTABLE_DISABLE_FEATURE_BIT(    1, pCurLeaf->uEbx, AVX512ER,   X86_CPUID_STEXT_FEATURE_EBX_AVX512ER);
                     PORTABLE_DISABLE_FEATURE_BIT(    1, pCurLeaf->uEbx, AVX512CD,   X86_CPUID_STEXT_FEATURE_EBX_AVX512CD);
@@ -1923,6 +1958,19 @@ static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
                 /* Dependencies. */
                 if (!(pCurLeaf->uEdx & X86_CPUID_STEXT_FEATURE_EDX_FLUSH_CMD))
                     pCurLeaf->uEdx &= ~X86_CPUID_STEXT_FEATURE_EDX_MD_CLEAR;
+
+#if defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)
+                /* Guard against AMD Zen 5 (Ryzen 9000 / Family 1Ah) unpatched AGESA RDSEED=0 erratum (AMD-SB-7055). */
+                if (   (pCurLeaf->uEbx & X86_CPUID_STEXT_FEATURE_EBX_RDSEED)
+                    && pConfig->enmRdSeed != CPUMISAEXTCFG_ENABLED_ALWAYS
+                    && pHstFeat->enmCpuVendor == CPUMCPUVENDOR_AMD
+                    && pHstFeat->enmMicroarch == kCpumMicroarch_AMD_Zen5_Ryzen
+                    && cpumR3IsAmdZen5RdSeedBroken())
+                {
+                    pCurLeaf->uEbx &= ~X86_CPUID_STEXT_FEATURE_EBX_RDSEED;
+                    LogRel(("CPUM: Disabled guest RDSEED on AMD Zen 5 host due to broken 32-bit RDSEED (AMD-SB-7055) - update your motherboard BIOS/AGESA!\n"));
+                }
+#endif
 
                 /* Force standard feature bits. */
                 if (pConfig->enmFsGsBase == CPUMISAEXTCFG_ENABLED_ALWAYS)
@@ -2377,11 +2425,11 @@ static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
         if (   pCpum->GuestFeatures.enmCpuVendor == CPUMCPUVENDOR_AMD
             || pCpum->GuestFeatures.enmCpuVendor == CPUMCPUVENDOR_HYGON)
         {
-            /* Expose XSaveErPtr aka RstrFpErrPtrs to guest. */
+            /* Expose CLZERO and XSaveErPtr (RstrFpErrPtrs) alongside speculation/mitigation bits on AMD Zen. */
             pCurLeaf->uEbx &= 0
-                           //| X86_CPUID_AMD_EFEID_EBX_CLZERO
+                           | X86_CPUID_AMD_EFEID_EBX_CLZERO
                            //| X86_CPUID_AMD_EFEID_EBX_IRPERF
-                           //| X86_CPUID_AMD_EFEID_EBX_XSAVE_ER_PTR
+                           | X86_CPUID_AMD_EFEID_EBX_XSAVE_ER_PTR
                            //| X86_CPUID_AMD_EFEID_EBX_INVLPGB
                            //| X86_CPUID_AMD_EFEID_EBX_RDPRU
                            //| X86_CPUID_AMD_EFEID_EBX_BE
@@ -2487,14 +2535,17 @@ static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
     /* Cpuid 0x80000019: TLB configuration
      * Seems to be harmless, pass them thru as is. */
 
-    /* Cpuid 0x8000001a: Peformance optimization identifiers.
-     * Strip anything we don't know what is or addresses feature we don't implement. */
+    /* Cpuid 0x8000001a: Performance optimization identifiers.
+     * Strip anything we don't know; expose FP256 on Zen 2+ when guest AVX2 is enabled
+     * so guest libraries use native 256-bit AVX2 execution paths. */
+    PCPUMCPUIDLEAF const pLeaf7ForFp256 = cpumR3CpuIdGetExactLeaf(pCpum, 7, 0);
+    bool const fGuestHasAvx2 = pLeaf7ForFp256 && RT_BOOL(pLeaf7ForFp256->uEbx & X86_CPUID_STEXT_FEATURE_EBX_AVX2);
     uSubLeaf = 0;
     while ((pCurLeaf = cpumR3CpuIdGetExactLeaf(pCpum, UINT32_C(0x8000001a), uSubLeaf)) != NULL)
     {
         pCurLeaf->uEax &= RT_BIT_32(0) /* FP128 - use 1x128-bit instead of 2x64-bit. */
-                        | RT_BIT_32(1) /* MOVU - Prefere unaligned MOV over MOVL + MOVH. */
-                        //| RT_BIT_32(2) /* FP256 - use 1x256-bit instead of 2x128-bit. */
+                        | RT_BIT_32(1) /* MOVU - Prefer unaligned MOV over MOVL + MOVH. */
+                        | (fGuestHasAvx2 ? RT_BIT_32(2) : 0) /* FP256 - native 256-bit AVX2 on Zen 2/3/4/5/6. */
                         ;
         pCurLeaf->uEbx  = 0;  /* reserved */
         pCurLeaf->uEcx  = 0;  /* reserved */
@@ -2576,8 +2627,20 @@ static int cpumR3CpuIdSanitize(PVM pVM, PCPUM pCpum, PCPUMCPUIDCONFIG pConfig)
     pCurLeaf = cpumR3CpuIdGetExactLeaf(pCpum, UINT32_C(0x80000021), 0);
     if (pCurLeaf)
     {
-        /** @todo sanitize these bits! */
-        pCurLeaf->uEax = 0;
+        /*
+         * Pass through safe, non-privileged Zen 3/4/5 architectural, string-op,
+         * and SRSO immunity flags while keeping host-specific MSR/AutoIBRS bits masked.
+         */
+        uint32_t fKeepEax = X86_CPUID_AMD_21_EAX_NO_NESTED_DATA_BP
+                          | X86_CPUID_AMD_21_EAX_LFENCE_ALWAYS_SERIALIZING
+                          | X86_CPUID_AMD_21_EAX_NULL_SEL_CLR_BASE
+                          | X86_CPUID_AMD_21_EAX_FSRS
+                          | X86_CPUID_AMD_21_EAX_FSRC
+                          | X86_CPUID_AMD_21_EAX_SRSO_NO
+                          | X86_CPUID_AMD_21_EAX_SRSO_USER_KERNEL_NO;
+        if (fAmdGstSupIbpb)
+            fKeepEax |= X86_CPUID_AMD_21_EAX_IBPB_BRTYPE;
+        pCurLeaf->uEax &= fKeepEax;
         pCurLeaf->uEbx = 0;
         pCurLeaf->uEcx = 0;
         pCurLeaf->uEdx = 0;
@@ -5300,6 +5363,39 @@ int cpumR3LoadCpuIdPre32(PVM pVM, PSSMHANDLE pSSM, uint32_t uVersion)
 
     return rc;
 }
+
+/**
+ * Adjusts guest AMD CPUID 0x8000001D L3 cache sharing count (EAX[25:14]) to
+ * match split multi-CCD EMT pinning so Linux/Windows guest schedulers keep
+ * threads intra-CCD instead of bouncing them across the Infinity Fabric.
+ */
+DECLHIDDEN(void) cpumR3SetAmdL3CacheSharing(PVM pVM, uint32_t cCpusPerL3)
+{
+    if (!cCpusPerL3 || cCpusPerL3 >= pVM->cCpus)
+        return;
+
+    PCPUM pCpum = &pVM->cpum.s;
+    if (   pCpum->GuestFeatures.enmCpuVendor != CPUMCPUVENDOR_AMD
+        && pCpum->GuestFeatures.enmCpuVendor != CPUMCPUVENDOR_HYGON)
+        return;
+
+    uint32_t uSubLeaf = 0;
+    PCPUMCPUIDLEAF pCurLeaf;
+    while ((pCurLeaf = cpumR3CpuIdGetExactLeaf(pCpum, UINT32_C(0x8000001d), uSubLeaf)) != NULL)
+    {
+        uint32_t const uCacheType  = pCurLeaf->uEax & 0x1fU;
+        uint32_t const uCacheLevel = (pCurLeaf->uEax >> 5) & 0x7U;
+        if (uCacheType != 0 && uCacheLevel == 3)
+        {
+            pCurLeaf->uEax &= UINT32_C(0x00003fff);
+            pCurLeaf->uEax |= ((cCpusPerL3 - 1U) & 0xfffU) << 14;
+            LogRel(("CPUM: Updated guest AMD L3 topology (CPUID 0x8000001d/%u) to %u vCPUs per L3/CCD domain\n",
+                    uSubLeaf, cCpusPerL3));
+        }
+        uSubLeaf++;
+    }
+}
+
 
 #endif /* !IN_VBOX_CPU_REPORT */
 

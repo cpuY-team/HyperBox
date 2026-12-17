@@ -1024,6 +1024,16 @@ typedef const X86CPUIDFEATEDX *PCX86CPUIDFEATEDX;
  * CPUID query with EAX=0x80000021.
  * @{
  */
+/** Bit 0 - NoNestedDataBp - Processor ignores nested data breakpoints. */
+#define X86_CPUID_AMD_21_EAX_NO_NESTED_DATA_BP              RT_BIT(0)
+/** Bit 2 - LFenceAlwaysSerializing - LFENCE is always dispatch serializing. */
+#define X86_CPUID_AMD_21_EAX_LFENCE_ALWAYS_SERIALIZING      RT_BIT(2)
+/** Bit 6 - NullSelectClearsBase - Null segment selector loads clear base and limit. */
+#define X86_CPUID_AMD_21_EAX_NULL_SEL_CLR_BASE              RT_BIT(6)
+/** Bit 10 - FSRS - Fast Short REP STOSB supported (Zen 4+). */
+#define X86_CPUID_AMD_21_EAX_FSRS                           RT_BIT(10)
+/** Bit 11 - FSRC - Fast Short REP CMPSB supported (Zen 4+). */
+#define X86_CPUID_AMD_21_EAX_FSRC                           RT_BIT(11)
 /** Bit 27 - SBPB - Supports IA32_PRED_CMD[7(SBPB)] - selective branch
  *  predictor barrier. */
 #define X86_CPUID_AMD_21_EAX_SBPB                           RT_BIT(27)
