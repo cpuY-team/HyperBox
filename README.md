@@ -4,7 +4,7 @@
 
 - **Fork Objectives & Technical Roadmap**: See [ROADMAP.md](./ROADMAP.md) for the full feature checklist (Custom BIOS/EFI, TCG virtualization, CPU/GPU spoofing, expanded VirtIO & guest GPU support, macOS & ARM improvements, multi-arch support, expanded media formats, low-end PC optimization, Linux-only hardware passthrough, AMD Ryzen & Intel P-core/E-core host tuning, Serial Console, and WHPX/Hyper-V optimization).
 - **Custom Firmware & Libreboot Port Documentation**: See [docs/FIRMWARE.md](./docs/FIRMWARE.md) for architecture, memory maps, GUI/CLI usage, and troubleshooting for Stock UEFI, Custom RGB UEFI, Libreboot Full (GRUB2 + SeaBIOS + U-Boot + MemTest86+), and external firmware images. *(Currently tested on **Windows `win.amd64`** only.)*
-- **Pre-Releases**: Automated portable Windows x64 pre-releases are built and published via [`.github/workflows/prerelease.yml`](./.github/workflows/prerelease.yml) (triggerable manually via **Actions → Build & Publish HyperBox Pre-Release (Windows)** or by pushing a tag matching `v*-*` / `prerelease-*`).
+- **Pre-Releases**: Automated multi-platform VirtualBox-style pre-releases (Windows x64 `Win_amd64.zip`, Linux amd64/arm64 `.run` + `.tar.xz`, macOS Apple Silicon & Intel `.dmg`, source `.tar.xz`, and `SHA256SUMS.txt`) are built and published via [`.github/workflows/prerelease.yml`](./.github/workflows/prerelease.yml) (triggerable via **Actions → Build & Publish HyperBox Pre-Release (All Platforms)** or by pushing a tag matching `v*-*` / `prerelease-*`).
 - **Dev Environment**: Open in **GitHub Codespaces** / VS Code Dev Containers via [`.devcontainer/devcontainer.json`](./.devcontainer/devcontainer.json), or locally with [`HyperBox.code-workspace`](./HyperBox.code-workspace).
 
 ---

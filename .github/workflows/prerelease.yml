@@ -1,4 +1,4 @@
-name: Build & Publish HyperBox Pre-Release (Windows)
+name: Build & Publish HyperBox Pre-Release (All Platforms)
 
 on:
   workflow_dispatch:
@@ -24,11 +24,67 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # ============================================================================
+  # 0. Prepare release metadata & source tarball (like VirtualBox-x.y.z.tar.xz)
+  # ============================================================================
+  prepare:
+    name: Prepare Metadata & Source Archive
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      title: ${{ steps.meta.outputs.title }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout HyperBox
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Compute release tag and metadata
+        id: meta
+        run: |
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          DATE_STR="$(date -u +%Y%m%d)"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="prerelease-${DATE_STR}-${SHORT_SHA}"
+          fi
+          if [ -n "${{ inputs.release_name }}" ]; then
+            TITLE="${{ inputs.release_name }}"
+          else
+            TITLE="HyperBox Pre-Release (${TAG})"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Tag=${TAG} | Title=${TITLE} | SHA=${SHORT_SHA}"
+
+      - name: Create source archive
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+          git archive --format=tar --prefix="HyperBox-${TAG}/" HEAD | xz -T0 -6 > "dist/HyperBox-${TAG}-src.tar.xz"
+          ls -lh "dist/HyperBox-${TAG}-src.tar.xz"
+
+      - name: Upload source archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-src
+          path: dist/HyperBox-*-src.tar.xz
+          retention-days: 7
+
+  # ============================================================================
+  # 1. Windows x64 (win.amd64 — Driverless WHPX/NEM, Tested Platform)
+  # ============================================================================
   build-win-amd64:
-    name: Windows x64 (Driverless WHPX/NEM)
+    name: Windows x64 (win.amd64)
+    needs: prepare
     runs-on: windows-2022
     timeout-minutes: 180
-
     steps:
       - name: Checkout HyperBox
         uses: actions/checkout@v4
@@ -38,31 +94,7 @@ jobs:
 
       - name: Initialize kBuild submodule
         shell: pwsh
-        run: |
-          git submodule update --init --depth 1 kBuild
-
-      - name: Compute release tag and metadata
-        id: meta
-        shell: pwsh
-        run: |
-          $shortSha = (git rev-parse --short HEAD).Trim()
-          $dateStr  = Get-Date -Format "yyyyMMdd"
-          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
-            $tag = "${{ github.ref_name }}"
-          } elseif ("${{ inputs.tag }}".Trim() -ne "") {
-            $tag = "${{ inputs.tag }}".Trim()
-          } else {
-            $tag = "prerelease-$dateStr-$shortSha"
-          }
-          if ("${{ inputs.release_name }}".Trim() -ne "") {
-            $title = "${{ inputs.release_name }}".Trim()
-          } else {
-            $title = "HyperBox Pre-Release ($tag)"
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Tag: $tag | Title: $title | SHA: $shortSha"
+        run: git submodule update --init --depth 1 kBuild
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -103,22 +135,18 @@ jobs:
           $root = (Get-Location).Path
           New-Item -ItemType Directory -Force -Path "$root\tools\win.amd64\nasm", "$root\tools\win.amd64\yasm", "$root\tools\win.amd64\libxslt", "$root\tools\win.amd64\sdk\wdk" | Out-Null
 
-          Write-Host "=== Installing YASM 1.3.0 ==="
           Invoke-WebRequest -Uri "https://www.tortall.net/projects/yasm/releases/yasm-1.3.0-win64.exe" -OutFile "$root\tools\win.amd64\yasm\yasm.exe"
 
-          Write-Host "=== Installing NASM 2.16.03 ==="
           $nasmZip = "$env:TEMP\nasm-2.16.03-win64.zip"
           Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip" -OutFile $nasmZip
           Expand-Archive -Path $nasmZip -DestinationPath "$env:TEMP\nasm-extract" -Force
           Copy-Item "$env:TEMP\nasm-extract\nasm-2.16.03\*" "$root\tools\win.amd64\nasm\" -Recurse -Force
 
-          Write-Host "=== Installing libxslt (xsltproc/xmllint) via MSYS2 UCRT64 ==="
           C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-libxslt mingw-w64-ucrt-x86_64-libxml2"
           Copy-Item "C:\msys64\ucrt64\bin\xsltproc.exe" "$root\tools\win.amd64\libxslt\" -Force
           Copy-Item "C:\msys64\ucrt64\bin\xmllint.exe"  "$root\tools\win.amd64\libxslt\" -Force
           Copy-Item "C:\msys64\ucrt64\bin\*.dll"        "$root\tools\win.amd64\libxslt\" -Force
 
-          Write-Host "=== Downloading Microsoft.Windows.WDK.x64 10.0.26100.6584 NuGet ==="
           $wdkNupkg = "$env:TEMP\wdk.zip"
           Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584" -OutFile $wdkNupkg
           Expand-Archive -Path $wdkNupkg -DestinationPath "$root\tools\win.amd64\sdk\wdk" -Force
@@ -131,7 +159,6 @@ jobs:
           $root = (Get-Location).Path
           $rootFwd = $root -replace '\\','/'
 
-          # Space-free junction to VS 2022 installation
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath  = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
           if (-not $vsPath) { throw "Visual Studio 2022 C++ tools not found!" }
@@ -139,21 +166,17 @@ jobs:
           $vsLink = "$root\tools\win.amd64\vcc\vs2022"
           if (Test-Path $vsLink) { cmd /c rmdir "$vsLink" }
           cmd /c mklink /J "$vsLink" "$vsPath" | Out-Null
-          $msvcDir = Get-ChildItem "$vsLink\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          $msvcVer = $msvcDir.Name
+          $msvcVer = (Get-ChildItem "$vsLink\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1).Name
 
-          # Space-free junction to host Windows 10/11 SDK
           $sdkSrc = "${env:ProgramFiles(x86)}\Windows Kits\10"
           $sdkVer = (Get-ChildItem "$sdkSrc\Include" -Directory | Where-Object { $_.Name -match '^10\.0\.' } | Sort-Object Name -Descending | Select-Object -First 1).Name
           if (-not $sdkVer) { throw "Windows 10/11 SDK not found under $sdkSrc" }
 
-          # Merge WDK headers/libs with installed Windows SDK into tools/win.amd64/sdk/combined
           $comb = "$root\tools\win.amd64\sdk\combined"
           New-Item -ItemType Directory -Force -Path "$comb\Include\$sdkVer", "$comb\Lib\$sdkVer", "$comb\bin" | Out-Null
           if (Test-Path "$comb\bin\$sdkVer") { cmd /c rmdir "$comb\bin\$sdkVer" }
           cmd /c mklink /J "$comb\bin\$sdkVer" "$sdkSrc\bin\$sdkVer" | Out-Null
 
-          Write-Host "Merging Windows SDK $sdkVer + WDK into $comb ..."
           robocopy "$sdkSrc\Include\$sdkVer" "$comb\Include\$sdkVer" /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy SDK Include failed ($LASTEXITCODE)" }
           robocopy "$sdkSrc\Lib\$sdkVer"     "$comb\Lib\$sdkVer"     /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
@@ -167,14 +190,12 @@ jobs:
           if ($LASTEXITCODE -ge 8) { throw "robocopy WDK Lib failed ($LASTEXITCODE)" }
           $global:LASTEXITCODE = 0
 
-          # Also create sdk/10 junction for configure.py
           $sdk10 = "$root\tools\win.amd64\sdk\10"
           if (Test-Path $sdk10) { cmd /c rmdir "$sdk10" }
           cmd /c mklink /J "$sdk10" "$comb" | Out-Null
 
           $pythonExe = ((Get-Command python).Source) -replace '\\','/'
           @"
-          # Auto-generated CI LocalConfig.kmk for HyperBox Windows x64
           PATH_TOOL_VCC143                  := $rootFwd/tools/win.amd64/vcc/vs2022/VC/Tools/MSVC/$msvcVer
           PATH_TOOL_VCC143AMD64             := $rootFwd/tools/win.amd64/vcc/vs2022/VC/Tools/MSVC/$msvcVer
           SDK_WINSDK10_MAX_VERSION          := 10.0.99999.0
@@ -182,13 +203,11 @@ jobs:
           PATH_SDK_WINSDK10                 := $rootFwd/tools/win.amd64/sdk/combined
           VBOX_PATH_WIN_SDK_ROOT            := $rootFwd/tools/win.amd64/sdk/combined
           VBOX_PATH_WIN_SDK10_ROOT          := $rootFwd/tools/win.amd64/sdk/combined
-
           VBOX_XSLTPROC                     := $rootFwd/tools/win.amd64/libxslt/xsltproc.exe
           VBOX_XMLLINT                      := $rootFwd/tools/win.amd64/libxslt/xmllint.exe
           VBOX_BLD_PYTHON                   := $pythonExe
           PATH_TOOL_NASM                    := $rootFwd/tools/win.amd64/nasm
           PATH_TOOL_YASM                    := $rootFwd/tools/win.amd64/yasm
-
           VBOX_WITH_QT                      := 1
           VBOX_WITH_QTGUI                   := 1
           VBOX_WITH_ORACLE_QT               :=
@@ -200,8 +219,6 @@ jobs:
           PATH_TOOL_QT6                     := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64
           PATH_TOOL_QT6_BIN                 := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/bin
           PATH_TOOL_QT6_LIBEXEC             := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/bin
-
-          # Driverless WHPX/NEM mode
           VBOX_WITH_HARDENING               :=
           VBOX_WITHOUT_HARDENING            := 1
           VBOX_WITH_DRIVERLESS_FORCED       := 1
@@ -220,11 +237,9 @@ jobs:
           "@ | Set-Content -Path "$root\LocalConfig.kmk" -Encoding ASCII
 
           "msvc_ver=$msvcVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          "sdk_ver=$sdkVer"   | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           "root_fwd=$rootFwd" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Configured MSVC=$msvcVer SDK=$sdkVer"
 
-      - name: Configure HyperBox (configure.py)
+      - name: Configure HyperBox (win.amd64)
         shell: cmd
         run: |
           call "%CD%\tools\win.amd64\vcc\vs2022\VC\Auxiliary\Build\vcvars64.bat"
@@ -258,50 +273,37 @@ jobs:
           set "PATH_DEVTOOLS=${{ steps.envsetup.outputs.root_fwd }}/tools"
           kmk -j%NUMBER_OF_PROCESSORS% SDK_WINSDK10_MAX_VERSION=10.0.99999.0
 
-      - name: Deploy Qt 6.8.3 runtime & package portable Windows archive
+      - name: Deploy Qt 6.8.3 & package Windows x64 bundle
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $root = (Get-Location).Path
-          $bin  = "$root\out\win.amd64\release\bin"
+          $root  = (Get-Location).Path
+          $bin   = "$root\out\win.amd64\release\bin"
           $qtBin = "$root\tools\win.amd64\qt\6.8.3\msvc2022_64\bin"
-          $tag  = "${{ steps.meta.outputs.tag }}"
+          $tag   = "${{ needs.prepare.outputs.tag }}"
 
-          # Deploy Qt 6.8.3 DLLs & plugins
           & "$qtBin\windeployqt.exe" --release --no-translations --no-opengl-sw "$bin\VirtualBox.exe" "$bin\VirtualBoxVM.exe" "$bin\UICommon.dll"
           foreach ($extraDll in @("Qt6StateMachine.dll", "Qt6Scxml.dll", "Qt6Xml.dll", "Qt6PrintSupport.dll")) {
-            if (Test-Path "$qtBin\$extraDll") {
-              Copy-Item "$qtBin\$extraDll" "$bin\" -Force
-            }
+            if (Test-Path "$qtBin\$extraDll") { Copy-Item "$qtBin\$extraDll" "$bin\" -Force }
           }
 
-          # Copy MSVC runtime DLLs from VS 2022 redist so portable package runs on clean Windows 10/11
           $redist = Get-ChildItem "$root\tools\win.amd64\vcc\vs2022\VC\Redist\MSVC" -Recurse -Filter "vcruntime140.dll" -ErrorAction SilentlyContinue |
             Where-Object { $_.FullName -match 'x64\\Microsoft\.VC.*CRT' } | Select-Object -First 1
-          if ($redist) {
-            Copy-Item (Join-Path $redist.DirectoryName "*.dll") "$bin\" -Force
-          }
+          if ($redist) { Copy-Item (Join-Path $redist.DirectoryName "*.dll") "$bin\" -Force }
 
-          # Create COM helper scripts for portable usage
           @'
           @echo off
           setlocal
           NET FILE 1>NUL 2>NUL
           if errorlevel 1 (
-              echo Requesting Administrator privileges to register HyperBox COM servers...
               powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
               exit /b
           )
-          echo Stopping any running VBoxSVC / VBoxSDS processes...
           taskkill /F /IM VBoxSVC.exe 2>NUL
           taskkill /F /IM VBoxSDS.exe 2>NUL
           net stop VBoxSDS 2>NUL
-          echo Registering HyperBox COM servers from %~dp0 ...
           call "%~dp0comregister.cmd"
-          echo.
-          echo HyperBox COM registered! You can now launch:
-          echo   %~dp0VirtualBox.exe
-          echo.
+          echo HyperBox COM registered! Launch: %~dp0VirtualBox.exe
           pause
           '@ | Set-Content -Path "$bin\switch-to-hyperbox.cmd" -Encoding ASCII
 
@@ -310,7 +312,6 @@ jobs:
           setlocal
           NET FILE 1>NUL 2>NUL
           if errorlevel 1 (
-              echo Requesting Administrator privileges to restore Oracle VirtualBox COM servers...
               powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
               exit /b
           )
@@ -328,64 +329,364 @@ jobs:
           pause
           '@ | Set-Content -Path "$bin\restore-oracle-vbox.cmd" -Encoding ASCII
 
-          # Stage portable bundle (excluding large .pdb / .lib / .exp files)
-          $stage = "$root\dist\HyperBox-$tag-win-amd64"
+          $stage = "$root\dist\HyperBox-$tag-Win_amd64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           robocopy "$bin" "$stage" /E /XF *.pdb *.lib *.exp *.ilk /NFL /NDL /NJH /NJS /NC /NS | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy stage failed ($LASTEXITCODE)" }
           $global:LASTEXITCODE = 0
+
           Copy-Item "$root\README.md","$root\ROADMAP.md" "$stage\" -Force
           New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
-          if (Test-Path "$root\docs\FIRMWARE.md") {
-            Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force
-          }
+          if (Test-Path "$root\docs\FIRMWARE.md") { Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force }
 
-          # Sanity checks
           & "$stage\VBoxManage.exe" --version
           $prodName = (Get-Item "$stage\VirtualBox.exe").VersionInfo.ProductName
-          Write-Host "VirtualBox.exe ProductName: $prodName"
           if ($prodName -ne "HyperBox") { throw "Expected ProductName 'HyperBox', got '$prodName'" }
 
-          $zipPath = "$root\dist\HyperBox-$tag-win-amd64.zip"
-          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
-          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  HyperBox-$tag-win-amd64.zip" | Set-Content -Path "$root\dist\SHA256SUMS.txt" -Encoding ASCII
-          Get-Item $zipPath, "$root\dist\SHA256SUMS.txt" | Select-Object Name,Length
+          Compress-Archive -Path "$stage\*" -DestinationPath "$root\dist\HyperBox-$tag-Win_amd64.zip" -CompressionLevel Optimal -Force
 
-      - name: Upload build artifact
+      - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HyperBox-${{ steps.meta.outputs.tag }}-win-amd64
+          name: dist-win-amd64
+          path: dist/HyperBox-*-Win_amd64.zip
+          retention-days: 7
+
+  # ============================================================================
+  # 2. Linux (linux.amd64 & linux.arm64 — .run installer + portable .tar.xz)
+  # ============================================================================
+  build-linux:
+    name: Linux (${{ matrix.arch }})
+    needs: prepare
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            aqt_arch: linux_gcc_64
+            qt_subdir: gcc_64
+            multilib: "gcc-multilib g++-multilib"
+            experimental: false
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            aqt_arch: linux_gcc_arm64
+            qt_subdir: gcc_arm64
+            multilib: ""
+            experimental: true
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout HyperBox
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Initialize kBuild submodule
+        run: git submodule update --init --depth 1 kBuild
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            acpica-tools build-essential bzip2 flex bison g++ gcc ${{ matrix.multilib }} \
+            libasound2-dev libcap-dev libcurl4-openssl-dev libdevmapper-dev libegl1-mesa-dev \
+            libgl1-mesa-dev libidl-dev liblzf-dev liblzma-dev libogg-dev libopus-dev \
+            libpam0g-dev libpng-dev libpulse-dev libsdl2-dev libssl-dev libtpms-dev \
+            libvorbis-dev libvpx-dev libvulkan-dev libx11-dev libxcb-cursor0 libxcursor-dev \
+            libxext-dev libxinerama-dev libxkbcommon-dev libxml2-dev libxml2-utils libxmu-dev \
+            libxrandr-dev libxslt1-dev libxt-dev makeself nasm pkg-config python3 python3-dev \
+            python3-pip xsltproc xz-utils yasm
+
+      - name: Cache Qt 6.8.3 (${{ matrix.arch }})
+        id: cache-qt
+        uses: actions/cache@v4
+        with:
+          path: tools/linux.${{ matrix.arch }}/qt
+          key: hyperbox-qt-6.8.3-linux-${{ matrix.arch }}-v1
+
+      - name: Install Qt 6.8.3 via aqtinstall
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --break-system-packages --upgrade aqtinstall
+          mkdir -p "tools/linux.${{ matrix.arch }}/qt"
+          aqt install-qt linux desktop 6.8.3 ${{ matrix.aqt_arch }} -m qtscxml -O "tools/linux.${{ matrix.arch }}/qt"
+
+      - name: Configure & build HyperBox (linux.${{ matrix.arch }})
+        run: |
+          set -euo pipefail
+          QT_DIR="$PWD/tools/linux.${{ matrix.arch }}/qt/6.8.3/${{ matrix.qt_subdir }}"
+          # VirtualBox configure.py expects standard Qt6Core pkg-config include flags
+          if [ -f "$QT_DIR/lib/pkgconfig/Qt6Core.pc" ]; then
+            sed -i 's|-I\${includedir}/QtCore -I\${includedir}|-I${includedir} -I${includedir}/QtCore|g' "$QT_DIR/lib/pkgconfig/Qt6Core.pc"
+          fi
+          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$QT_DIR/bin:$PATH"
+
+          cat > LocalConfig.kmk <<EOF
+          VBOX_GCC_WERR                 :=
+          VBOX_WITH_HARDENING           :=
+          VBOX_WITHOUT_HARDENING        := 1
+          VBOX_WITH_ORACLE_QT           :=
+          VBOX_WITH_DOCS                :=
+          VBOX_WITH_TESTCASES           :=
+          VBOX_WITH_TESTSUITE           :=
+          VBOX_WITH_VALIDATIONKIT       :=
+          VBOX_WITH_ADDITIONS           :=
+          VBOX_WITH_UNATTENDED          :=
+          VBOX_WITH_WEBSERVICES         :=
+          EOF
+
+          python3 configure.py \
+            --with-kbuild-path="$PWD/kBuild/kBuild" \
+            --disable-hardening \
+            --disable-java \
+            --disable-docs \
+            --disable-gsoap \
+            --disable-openwatcom \
+            --disable-python_c_api \
+            --disable-libsdl2_ttf \
+            --disable-vmmraw
+
+          source env.sh
+          kmk -j"$(nproc)"
+          # Build VirtualBox's official Linux .run installer (best-effort if kernel headers/packing differ)
+          kmk -j"$(nproc)" packing || echo "Note: kmk packing (.run) skipped; portable .tar.xz will still be produced."
+
+      - name: Package Linux ${{ matrix.arch }} (.run + portable .tar.xz)
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          ARCH="${{ matrix.arch }}"
+          BIN_DIR="$PWD/out/linux.${ARCH}/release/bin"
+          QT_DIR="$PWD/tools/linux.${ARCH}/qt/6.8.3/${{ matrix.qt_subdir }}"
+          mkdir -p dist
+
+          # 1) Official VirtualBox-style .run installer if generated by `kmk packing`
+          RUN_FILE="$(find "$BIN_DIR" -maxdepth 1 -name 'VirtualBox-*.run' -o -name 'HyperBox-*.run' | head -n 1 || true)"
+          if [ -n "$RUN_FILE" ] && [ -f "$RUN_FILE" ]; then
+            cp "$RUN_FILE" "dist/HyperBox-${TAG}-Linux_${ARCH}.run"
+            chmod +x "dist/HyperBox-${TAG}-Linux_${ARCH}.run"
+          fi
+
+          # 2) Self-contained portable .tar.xz with bundled Qt 6.8.3 libraries + launcher script
+          STAGE="$PWD/dist/HyperBox-${TAG}-Linux_${ARCH}"
+          mkdir -p "$STAGE/qt-lib" "$STAGE/qt-plugins" "$STAGE/docs"
+          cp -a "$BIN_DIR/." "$STAGE/"
+          cp -a "$QT_DIR/lib"/libQt6*.so* "$QT_DIR/lib"/libicu*.so* "$STAGE/qt-lib/" 2>/dev/null || true
+          cp -a "$QT_DIR/plugins"/{platforms,xcbglintegrations,wayland-shell-integration,wayland-graphics-integration-client,imageformats,iconengines,styles,tls} "$STAGE/qt-plugins/" 2>/dev/null || true
+          cp README.md ROADMAP.md "$STAGE/"
+          [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
+
+          cat > "$STAGE/hyperbox.sh" <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR:$DIR/qt-lib:${LD_LIBRARY_PATH:-}"
+          export QT_PLUGIN_PATH="$DIR/qt-plugins"
+          exec "$DIR/VirtualBox" "$@"
+          EOF
+          chmod +x "$STAGE/hyperbox.sh"
+
+          # Sanity check binary version
+          LD_LIBRARY_PATH="$STAGE:$STAGE/qt-lib" "$STAGE/VBoxManage" --version
+
+          tar -C "$PWD/dist" -cJf "dist/HyperBox-${TAG}-Linux_${ARCH}.tar.xz" "HyperBox-${TAG}-Linux_${ARCH}"
+          ls -lh dist/HyperBox-${TAG}-Linux_${ARCH}*
+
+      - name: Upload Linux ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
           path: |
-            dist/HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip
-            dist/SHA256SUMS.txt
-          retention-days: 14
+            dist/HyperBox-*-Linux_${{ matrix.arch }}.run
+            dist/HyperBox-*-Linux_${{ matrix.arch }}.tar.xz
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ============================================================================
+  # 3. macOS (darwin.arm64 Apple Silicon & darwin.amd64 Intel — .dmg)
+  # ============================================================================
+  build-macos:
+    name: macOS (${{ matrix.arch }})
+    needs: prepare
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-14
+          - arch: amd64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout HyperBox
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Initialize kBuild submodule
+        run: git submodule update --init --depth 1 kBuild
+
+      - name: Install macOS build dependencies
+        run: |
+          brew install acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config sdl2 yasm
+
+      - name: Cache Qt 6.8.3 (macOS universal)
+        id: cache-qt
+        uses: actions/cache@v4
+        with:
+          path: tools/darwin.${{ matrix.arch }}/qt
+          key: hyperbox-qt-6.8.3-darwin-${{ matrix.arch }}-v1
+
+      - name: Install Qt 6.8.3 via aqtinstall
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --break-system-packages --upgrade aqtinstall
+          mkdir -p "tools/darwin.${{ matrix.arch }}/qt"
+          aqt install-qt mac desktop 6.8.3 clang_64 -m qtscxml -O "tools/darwin.${{ matrix.arch }}/qt"
+
+      - name: Configure & build HyperBox (darwin.${{ matrix.arch }})
+        run: |
+          set -euo pipefail
+          ARCH="${{ matrix.arch }}"
+          QT_DIR="$PWD/tools/darwin.${ARCH}/qt/6.8.3/macos"
+          BREW_PREFIX="$(brew --prefix)"
+          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$QT_DIR/bin:$BREW_PREFIX/bin:$PATH"
+
+          cat > LocalConfig.kmk <<EOF
+          VBOX_GCC_WERR                                :=
+          VBOX_WITH_HARDENING                          :=
+          VBOX_WITHOUT_HARDENING                       := 1
+          VBOX_WITH_ORACLE_QT                          :=
+          VBOX_SIGNING_MODE                            :=
+          VBOX_WITH_DARWIN_R0_DARWIN_IMAGE_VERIFICATION :=
+          VBOX_WITH_DOCS                               :=
+          VBOX_WITH_TESTCASES                          :=
+          VBOX_WITH_TESTSUITE                          :=
+          VBOX_WITH_VALIDATIONKIT                      :=
+          VBOX_WITH_ADDITIONS                          :=
+          VBOX_WITH_UNATTENDED                         :=
+          VBOX_WITH_WEBSERVICES                        :=
+          VBOX_PATH_QT                                 := $QT_DIR
+          PATH_SDK_QT6                                 := $QT_DIR
+          PATH_TOOL_QT6                                := $QT_DIR
+          EOF
+
+          python3 configure.py \
+            --with-kbuild-path="$PWD/kBuild/kBuild" \
+            --disable-hardening \
+            --disable-java \
+            --disable-docs \
+            --disable-gsoap \
+            --disable-openwatcom \
+            --disable-python_c_api \
+            --disable-libsdl2_ttf \
+            --with-openssl-dir="$BREW_PREFIX/opt/openssl@3"
+
+          source env.sh
+          kmk -j"$(sysctl -n hw.ncpu)"
+          kmk -j"$(sysctl -n hw.ncpu)" packing || echo "Note: native kmk packing (.dmg) skipped; building DMG from dist/bin."
+
+      - name: Package macOS ${{ matrix.arch }} (.dmg)
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.prepare.outputs.tag }}"
+          ARCH="${{ matrix.arch }}"
+          DIST_DIR="$PWD/out/darwin.${ARCH}/release/dist"
+          BIN_DIR="$PWD/out/darwin.${ARCH}/release/bin"
+          mkdir -p dist
+
+          DMG_FILE="$(find "$DIST_DIR" "$BIN_DIR" -maxdepth 2 -name '*.dmg' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$DMG_FILE" ] && [ -f "$DMG_FILE" ]; then
+            cp "$DMG_FILE" "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
+          else
+            STAGE="$PWD/dist/HyperBox-${TAG}-OSX_${ARCH}"
+            mkdir -p "$STAGE/docs"
+            if [ -d "$DIST_DIR/VirtualBox.app" ]; then
+              cp -a "$DIST_DIR/VirtualBox.app" "$STAGE/HyperBox.app"
+            else
+              cp -a "$BIN_DIR/." "$STAGE/"
+            fi
+            cp README.md ROADMAP.md "$STAGE/"
+            [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
+            hdiutil create -volname "HyperBox ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
+          fi
+          ls -lh "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
+
+      - name: Upload macOS ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/HyperBox-*-OSX_${{ matrix.arch }}.dmg
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # ============================================================================
+  # 4. Roll out unified GitHub Pre-Release (all platform packages + SHA256SUMS)
+  # ============================================================================
+  publish-prerelease:
+    name: Publish GitHub Pre-Release
+    needs: [prepare, build-win-amd64, build-linux, build-macos]
+    if: always() && needs.prepare.result == 'success' && (needs.build-win-amd64.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS.txt & build summary
+        id: summary
+        run: |
+          cd release-assets
+          ls -lh
+          sha256sum HyperBox-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          {
+            echo "files<<EOF"
+            for f in HyperBox-*; do
+              sz="$(du -h "$f" | cut -f1)"
+              echo "- \`${f}\` (${sz})"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Pre-Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.title }}
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          name: ${{ needs.prepare.outputs.title }}
           prerelease: true
           draft: false
           generate_release_notes: true
           body: |
             > [!WARNING]
-            > **Pre-Release — Tested on Windows (`win.amd64`) Only**
-            > This build runs in **driverless WHPX/NEM mode** on Windows 10/11 x64 (requires **Windows Hypervisor Platform** enabled in Windows Features). Linux and macOS builds are currently untested.
+            > **Pre-Release — Runtime Currently Tested on Windows (`win.amd64`) Only**
+            > All platform packages below are built automatically from source (mirroring VirtualBox's multi-platform release layout), however **live VM boot & GUI verification has only been performed on Windows 11 (`win.amd64`, driverless WHPX/NEM)** so far. Linux and macOS packages are provided as experimental pre-releases.
 
-            ### Included Firmware Options (`Settings → System → Motherboard → Enable EFI → Firmware Image`)
+            ### Platform Packages Included
+            ${{ steps.summary.outputs.files }}
+            - `SHA256SUMS.txt` (SHA-256 verification checksums)
+
+            ### Built-in Firmware Options (`Settings → System → Motherboard → Enable EFI → Firmware Image`)
             1. **Stock UEFI (Default)** (`VBoxEFI-amd64.fd`)
             2. **Custom RGB UEFI** (`VBoxEFI-amd64-CUSTOM-RGB.fd`)
             3. **Libreboot Full** (`HyperBox-Libreboot-amd64.rom` — coreboot 25.06 + SeaBIOS + GRUB2 + U-Boot UEFI + MemTest86+ + SeaVGABIOS)
             4. **Custom File...** (external `.fd` / `.rom` / `.bin`)
 
-            ### Quick Start (Windows 10/11 x64)
-            1. Extract `HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip` to a folder (e.g., `C:\HyperBox`).
-            2. Run **`switch-to-hyperbox.cmd`** as Administrator to register HyperBox's COM servers *(if you also have Oracle VirtualBox installed, run `restore-oracle-vbox.cmd` to switch back at any time)*.
-            3. Launch **`VirtualBox.exe`** (window title: **HyperBox**).
+            ### Quick Start
+            - **Windows x64 (`Win_amd64.zip`)**: Enable **Windows Hypervisor Platform** in Windows Features → extract ZIP → run `switch-to-hyperbox.cmd` as Administrator → launch `VirtualBox.exe` (window title: **HyperBox**). Run `restore-oracle-vbox.cmd` anytime to restore Oracle VirtualBox COM registration.
+            - **Linux (`Linux_*.run` / `Linux_*.tar.xz`)**: Run `sudo sh HyperBox-*-Linux_*.run` for system install, or extract the `.tar.xz` and launch `./hyperbox.sh`. *(Experimental / untested)*
+            - **macOS (`OSX_*.dmg`)**: Open the `.dmg` and drag `HyperBox.app` to Applications (unsigned pre-release; bypass Gatekeeper if prompted). *(Experimental / untested)*
 
             See [`docs/FIRMWARE.md`](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/FIRMWARE.md) for full architecture, usage, and troubleshooting details.
           files: |
-            dist/HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip
-            dist/SHA256SUMS.txt
+            release-assets/HyperBox-*
+            release-assets/SHA256SUMS.txt
