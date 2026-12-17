@@ -5122,12 +5122,37 @@ int Console::i_configGraphicsController(PCFGMNODE pDevices,
 
         i_attachStatusDriver(pInst, DeviceType_Graphics3D);
 
+        /* HyperBox: Detect Libreboot/Coreboot firmware mode so we expose a coreboot-compatible
+         * VMSVGA PCI ID/BAR layout (0x15ad:0x0405) and let SeaBIOS install SeaVGABIOS at 0xC0000
+         * regardless of whether the VM selected VBoxSVGA, VBoxVGA, or VMSVGA. */
+        bool fCorebootEnabled = false;
+        {
+            FirmwareType_T eFwType = FirmwareType_BIOS;
+            if (SUCCEEDED(ptrFirmwareSettings->COMGETTER(FirmwareType)(&eFwType)))
+            {
+                BOOL fEfiOn = (eFwType >= FirmwareType_EFI) && (eFwType <= FirmwareType_EFIDUAL);
+                if (fEfiOn)
+                {
+                    Bstr bstrEfiRom;
+                    if (   SUCCEEDED(ptrMachine->GetExtraData(Bstr("VBoxInternal2/EfiRom").raw(), bstrEfiRom.asOutParam()))
+                        && !bstrEfiRom.isEmpty())
+                    {
+                        Utf8Str strEfiRom(bstrEfiRom);
+                        if (strEfiRom == "HyperBox-Libreboot-amd64.rom" || strEfiRom.endsWith(".rom"))
+                            fCorebootEnabled = true;
+                    }
+                }
+            }
+        }
+
 #ifdef VBOX_WITH_VMSVGA
         if (   enmGraphicsController == GraphicsControllerType_VMSVGA
-            || enmGraphicsController == GraphicsControllerType_VBoxSVGA)
+            || enmGraphicsController == GraphicsControllerType_VBoxSVGA
+            || fCorebootEnabled)
         {
             InsertConfigInteger(pCfg, "VMSVGAEnabled", true);
-            if (enmGraphicsController == GraphicsControllerType_VMSVGA)
+            if (   enmGraphicsController == GraphicsControllerType_VMSVGA
+                || fCorebootEnabled)
             {
                 InsertConfigInteger(pCfg, "VMSVGAPciBarLayout", true);
                 InsertConfigInteger(pCfg, "VMSVGAPciId", true);
@@ -5144,6 +5169,9 @@ int Console::i_configGraphicsController(PCFGMNODE pDevices,
 #else
         RT_NOREF(enmGraphicsController, fForceVmSvga3, fExposeLegacyVga);
 #endif /* !VBOX_WITH_VMSVGA */
+
+        if (fCorebootEnabled)
+            InsertConfigInteger(pCfg, "NoVgaBios", 1);
 
         /* Custom VESA mode list */
         unsigned cModes = 0;

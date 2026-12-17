@@ -2412,7 +2412,7 @@ void UIVirtualBoxManager::sltPerformShowHelpBrowser()
 void UIVirtualBoxManager::prepare()
 {
 #ifdef VBOX_WS_NIX
-    NativeWindowSubsystem::setWMClass(this, "VirtualBox Manager", "VirtualBox Manager");
+    NativeWindowSubsystem::setWMClass(this, "HyperBox Manager", "HyperBox Manager");
 #endif
 
 #ifdef VBOX_WS_MAC

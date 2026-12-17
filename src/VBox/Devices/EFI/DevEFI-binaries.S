@@ -76,6 +76,19 @@ end_amd64_custom_rgb_firmware:
 NAME(g_cbEfiFirmwareAmd64CustomRgb):
         .long  end_amd64_custom_rgb_firmware - NAME(g_abEfiFirmwareAmd64CustomRgb)
 
+
+/* 64-bit Libreboot full firmware (HyperBox): */
+.p2align 6
+.globl NAME(g_abFirmwareAmd64Libreboot)
+NAME(g_abFirmwareAmd64Libreboot):
+        .incbin "HyperBox-Libreboot-amd64.rom"
+end_amd64_libreboot_firmware:
+
+.p2align 2
+.globl NAME(g_cbFirmwareAmd64Libreboot)
+NAME(g_cbFirmwareAmd64Libreboot):
+        .long  end_amd64_libreboot_firmware - NAME(g_abFirmwareAmd64Libreboot)
+
 #ifdef ASM_FORMAT_ELF
 .size g_abEfiFirmwareX86, end_x86_firmware - NAME(g_abEfiFirmwareX86)
 .type g_abEfiFirmwareX86 object
@@ -92,10 +105,15 @@ NAME(g_cbEfiFirmwareAmd64CustomRgb):
 .size g_cbEfiFirmwareAmd64CustomRgb, 4
 .type g_cbEfiFirmwareAmd64CustomRgb object
 
+.size g_abFirmwareAmd64Libreboot, end_amd64_libreboot_firmware - NAME(g_abFirmwareAmd64Libreboot)
+.type g_abFirmwareAmd64Libreboot object
+.size g_cbFirmwareAmd64Libreboot, 4
+.type g_cbFirmwareAmd64Libreboot object
+
 #elif defined(ASM_FORMAT_PE)
 /* Explit exportint: */
 .section .drectve
-.string "-export:g_abEfiFirmwareX86 -export:g_cbEfiFirmwareX86 -export:g_abEfiFirmwareAmd64 -export:g_cbEfiFirmwareAmd64 -export:g_abEfiFirmwareAmd64CustomRgb -export:g_cbEfiFirmwareAmd64CustomRgb"
+.string "-export:g_abEfiFirmwareX86 -export:g_cbEfiFirmwareX86 -export:g_abEfiFirmwareAmd64 -export:g_cbEfiFirmwareAmd64 -export:g_abEfiFirmwareAmd64CustomRgb -export:g_cbEfiFirmwareAmd64CustomRgb -export:g_abFirmwareAmd64Libreboot -export:g_cbFirmwareAmd64Libreboot"
 .section .text
 
 #endif

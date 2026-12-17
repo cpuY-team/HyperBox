@@ -45,7 +45,9 @@ namespace
 {
     /** Built-in Custom RGB UEFI firmware identifier (HyperBox). */
     const char *s_pszEfiRomCustomRgb = "VBoxEFI-amd64-CUSTOM-RGB.fd";
-    /** Sentinel combo item data for selecting an external custom UEFI file. */
+    /** Built-in full Libreboot firmware identifier (HyperBox). */
+    const char *s_pszFirmwareLibreboot = "HyperBox-Libreboot-amd64.rom";
+    /** Sentinel combo item data for selecting an external custom UEFI/BIOS file. */
     const char *s_pszEfiRomCustomFileSentinel = "__custom_file__";
 }
 
@@ -256,20 +258,22 @@ void UIMotherboardFeaturesEditor::sltRetranslateUI()
         m_pCheckBoxEnableEfi->setToolTip(tr("VM uses UEFI to boot OS instead of BIOS"));
     }
     if (m_pLabelEfiFirmware)
-        m_pLabelEfiFirmware->setText(tr("UEFI &Firmware"));
+        m_pLabelEfiFirmware->setText(tr("&Firmware Image"));
     if (m_pComboEfiFirmware)
     {
         for (int i = 0; i < m_pComboEfiFirmware->count(); ++i)
         {
             const QString strData = m_pComboEfiFirmware->itemData(i).toString();
             if (strData.isEmpty())
-                m_pComboEfiFirmware->setItemText(i, tr("Stock (Default)"));
+                m_pComboEfiFirmware->setItemText(i, tr("Stock UEFI (Default)"));
             else if (strData == QLatin1String(s_pszEfiRomCustomRgb))
-                m_pComboEfiFirmware->setItemText(i, tr("Custom RGB (VBoxEFI-amd64-CUSTOM-RGB.fd)"));
+                m_pComboEfiFirmware->setItemText(i, tr("Custom RGB UEFI (VBoxEFI-amd64-CUSTOM-RGB.fd)"));
+            else if (strData == QLatin1String(s_pszFirmwareLibreboot))
+                m_pComboEfiFirmware->setItemText(i, tr("Libreboot Full (GRUB2 + SeaBIOS + U-Boot + Memtest)"));
             else if (strData == QLatin1String(s_pszEfiRomCustomFileSentinel))
                 m_pComboEfiFirmware->setItemText(i, tr("Custom File..."));
         }
-        m_pComboEfiFirmware->setToolTip(tr("Select the UEFI firmware image used by this virtual machine"));
+        m_pComboEfiFirmware->setToolTip(tr("Select the firmware image used by this virtual machine (Stock UEFI, Custom RGB UEFI, Libreboot Full, or a custom .fd/.rom file)"));
     }
     if (m_pLabelCustomEfiPath)
         m_pLabelCustomEfiPath->setText(tr("UEFI &Image"));
@@ -311,6 +315,7 @@ void UIMotherboardFeaturesEditor::sltHandleEnableEfiToggling()
 void UIMotherboardFeaturesEditor::sltHandleEfiFirmwareChange()
 {
     updateEfiFirmwareControls();
+    sltHandleEnableSecureBootToggling();
     emit sigChangedEfiRom();
 }
 
@@ -323,10 +328,13 @@ void UIMotherboardFeaturesEditor::sltHandleCustomEfiPathChange(const QString &st
 void UIMotherboardFeaturesEditor::sltHandleEnableSecureBootToggling()
 {
     /* Acquire actual feature state: */
+    const bool fLibreboot =    m_pComboEfiFirmware
+                            && m_pComboEfiFirmware->currentData().toString() == QLatin1String(s_pszFirmwareLibreboot);
     const bool fOn =    m_pCheckBoxEnableEfi
                      && m_pCheckBoxEnableSecureBoot
                      && m_pPushButtonResetSecureBoot
                    ?    m_pCheckBoxEnableEfi->isChecked()
+                     && !fLibreboot
                      && m_pCheckBoxEnableSecureBoot->isChecked()
                      && !m_pPushButtonResetSecureBoot->property("clicked_once").toBool()
                    : false;
@@ -449,7 +457,10 @@ void UIMotherboardFeaturesEditor::populateEfiFirmwareCombo()
     m_pComboEfiFirmware->clear();
     m_pComboEfiFirmware->addItem(QString(), QString());
     if (!fARMMachine)
+    {
         m_pComboEfiFirmware->addItem(QString(), QString::fromLatin1(s_pszEfiRomCustomRgb));
+        m_pComboEfiFirmware->addItem(QString(), QString::fromLatin1(s_pszFirmwareLibreboot));
+    }
     m_pComboEfiFirmware->addItem(QString(), QString::fromLatin1(s_pszEfiRomCustomFileSentinel));
     m_pComboEfiFirmware->blockSignals(false);
 
@@ -461,6 +472,8 @@ void UIMotherboardFeaturesEditor::updateEfiFirmwareControls()
 {
     const bool fEfiOn = m_pCheckBoxEnableEfi ? m_pCheckBoxEnableEfi->isChecked() : m_fEnableEfi;
     const bool fCustomFile = isCustomEfiFileSelected();
+    const bool fLibreboot =    m_pComboEfiFirmware
+                            && m_pComboEfiFirmware->currentData().toString() == QLatin1String(s_pszFirmwareLibreboot);
 
     if (m_pLabelEfiFirmware)
         m_pLabelEfiFirmware->setEnabled(fEfiOn);
@@ -476,6 +489,8 @@ void UIMotherboardFeaturesEditor::updateEfiFirmwareControls()
         m_pSelectorCustomEfiPath->setVisible(fCustomFile);
         m_pSelectorCustomEfiPath->setEnabled(fEfiOn);
     }
+    if (m_pCheckBoxEnableSecureBoot)
+        m_pCheckBoxEnableSecureBoot->setEnabled(fEfiOn && !fLibreboot);
     rebuildLayout();
 }
 
