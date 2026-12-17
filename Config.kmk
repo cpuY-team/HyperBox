@@ -9669,7 +9669,7 @@ ifndef VBOX_SVN_REV
 	$(QUIET)$(RM) -f $@.tmp
  else
   ifneq ($(VBOX_GIT_DEP),)
-	-$(REDIRECT) -E 'LC_ALL=C' -wo $@.tmp -- $(GIT) log -1 $(PATH_ROOT)
+	-$(REDIRECT) -E 'LC_ALL=C' -wo $@.tmp -- $(GIT) log -1 --grep="svn:sync-xref-src-repo-rev:" $(PATH_ROOT)
 	$(SED) -e 's/^[ \t]*//' -e '/svn:sync-xref-src-repo-rev\: r/!d' -e 's/svn:sync-xref-src-repo-rev\: r*/export VBOX_SVN_REV=/; t a; :a q' --output $@ $@.tmp
 	$(QUIET)$(RM) -f $@.tmp
   else
