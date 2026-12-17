@@ -1467,15 +1467,54 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
 #else
         BOOL fEfiEnabled = false;
 #endif
-        if (!fEfiEnabled)
+        /* HyperBox: Check custom firmware selection (including Libreboot/Coreboot .rom images). */
+        Utf8Str strCustomEfiRom;
+        GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/EfiRom", &strCustomEfiRom);
+        bool fCorebootEnabled = false;
+        if (fEfiEnabled && strCustomEfiRom.isNotEmpty())
+        {
+            if (   strCustomEfiRom == "HyperBox-Libreboot-amd64.rom"
+                || strCustomEfiRom.endsWith(".rom"))
+                fCorebootEnabled = true;
+        }
+
+        if (!fEfiEnabled || fCorebootEnabled)
         {
             /*
-             * PC Bios.
+             * PC Bios (or HyperBox Libreboot/Coreboot ROM).
              */
             InsertConfigNode(pDevices, "pcbios", &pDev);
             InsertConfigNode(pDev,     "0", &pInst);
             InsertConfigInteger(pInst, "Trusted",              1); /* boolean */
             InsertConfigNode(pInst,    "Config", &pBiosCfg);
+            if (fCorebootEnabled)
+            {
+#ifndef VBOX_WITH_EFI_IN_DD2
+                if (strCustomEfiRom == "HyperBox-Libreboot-amd64.rom")
+                {
+                    char szAppPrivArchTop[RTPATH_MAX];
+                    vrc = RTPathAppPrivateArchTop(szAppPrivArchTop, sizeof(szAppPrivArchTop));
+                    if (RT_SUCCESS(vrc))
+                    {
+                        vrc = RTPathAppend(szAppPrivArchTop, sizeof(szAppPrivArchTop), "HyperBox-Libreboot-amd64.rom");
+                        if (RT_SUCCESS(vrc))
+                            strCustomEfiRom = szAppPrivArchTop;
+                    }
+                }
+#endif
+                InsertConfigString(pBiosCfg,   "BiosRom",      strCustomEfiRom.c_str());
+                InsertConfigInteger(pBiosCfg,  "CorebootMode", 1); /* boolean */
+
+                /* Expose QEMU fw_cfg (ports 0x510-0x51b + DMA) for coreboot & SeaBIOS. */
+                PCFGMNODE pFwDev, pFwInst, pFwCfg;
+                InsertConfigNode(pDevices, "qemu-fw-cfg", &pFwDev);
+                InsertConfigNode(pFwDev,   "0", &pFwInst);
+                InsertConfigInteger(pFwInst, "Trusted",    1); /* boolean */
+                InsertConfigNode(pFwInst,  "Config", &pFwCfg);
+                InsertConfigInteger(pFwCfg,  "DmaEnabled", 1); /* boolean */
+                InsertConfigInteger(pFwCfg,  "NumCPUs",    cCpus);
+                InsertConfigInteger(pFwCfg,  "BootMenu",   1); /* boolean */
+            }
             InsertConfigInteger(pBiosCfg,  "NumCPUs",              cCpus);
             InsertConfigString(pBiosCfg,   "HardDiskDevice",       "piix3ide");
             InsertConfigString(pBiosCfg,   "FloppyDevice",         "i82078");
@@ -1543,7 +1582,7 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             /* Autodetect firmware type, basing on guest type */
             if (eFwType == FirmwareType_EFI)
                 eFwType = fIsGuest64Bit ? FirmwareType_EFI64 : FirmwareType_EFI32;
-            bool const f64BitEntry = eFwType == FirmwareType_EFI64;
+            bool f64BitEntry = eFwType == FirmwareType_EFI64;
 
             Assert(eFwType == FirmwareType_EFI64 || eFwType == FirmwareType_EFI32 || eFwType == FirmwareType_EFIDUAL);
 #ifdef VBOX_WITH_EFI_IN_DD2
@@ -1556,6 +1595,26 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             AssertRCReturn(vrc, vrc);
             const char *pszEfiRomFile = efiRomFile.c_str();
 #endif
+
+            /* HyperBox: Allow selecting a built-in custom UEFI variant or external .fd image via extradata. */
+            if (strCustomEfiRom.isNotEmpty())
+            {
+                if (strCustomEfiRom == "VBoxEFI-amd64-CUSTOM-RGB.fd")
+                {
+                    f64BitEntry = true;
+#ifndef VBOX_WITH_EFI_IN_DD2
+                    char szAppPrivArchTop[RTPATH_MAX];
+                    vrc = RTPathAppPrivateArchTop(szAppPrivArchTop, sizeof(szAppPrivArchTop));
+                    if (RT_SUCCESS(vrc))
+                    {
+                        vrc = RTPathAppend(szAppPrivArchTop, sizeof(szAppPrivArchTop), "VBoxEFI-amd64-CUSTOM-RGB.fd");
+                        if (RT_SUCCESS(vrc))
+                            strCustomEfiRom = szAppPrivArchTop;
+                    }
+#endif
+                }
+                pszEfiRomFile = strCustomEfiRom.c_str();
+            }
 
             /* Get boot args */
             Utf8Str bootArgs;
@@ -1847,6 +1906,8 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             hrc = pBusMgr->assignPCIDevice("acpi", pInst);                                  H();
 
             InsertConfigInteger(pCfg,  "NumCPUs",          cCpus);
+            if (fCorebootEnabled)
+                InsertConfigInteger(pCfg, "NoAcpiTables", 1); /* boolean */
 
             InsertConfigInteger(pCfg,  "IOAPIC", fIOAPIC);
             InsertConfigInteger(pCfg,  "FdcEnabled", fFdcEnabled);

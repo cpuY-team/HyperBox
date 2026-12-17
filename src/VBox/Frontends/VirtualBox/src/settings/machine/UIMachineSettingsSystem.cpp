@@ -26,6 +26,7 @@
  */
 
 /* Qt includes: */
+#include <QFileInfo>
 #include <QVBoxLayout>
 
 /* GUI includes: */
@@ -74,6 +75,7 @@ struct UIDataSettingsMachineSystem
         , m_pointingHIDType(KPointingHIDType_None)
         , m_fEnabledIoApic(false)
         , m_fEnabledEFI(false)
+        , m_strEfiRom(QString())
         , m_fEnabledUTC(false)
         , m_fAvailableSecureBoot(false)
         , m_fEnabledSecureBoot(false)
@@ -105,6 +107,7 @@ struct UIDataSettingsMachineSystem
                && (m_pointingHIDType == other.m_pointingHIDType)
                && (m_fEnabledIoApic == other.m_fEnabledIoApic)
                && (m_fEnabledEFI == other.m_fEnabledEFI)
+               && (m_strEfiRom == other.m_strEfiRom)
                && (m_fEnabledUTC == other.m_fEnabledUTC)
                && (m_fAvailableSecureBoot == other.m_fAvailableSecureBoot)
                && (m_fEnabledSecureBoot == other.m_fEnabledSecureBoot)
@@ -148,6 +151,8 @@ struct UIDataSettingsMachineSystem
     bool                m_fEnabledIoApic;
     /** Holds whether the EFI is enabled. */
     bool                m_fEnabledEFI;
+    /** Holds the UEFI firmware selection or custom image path (empty for stock). */
+    QString             m_strEfiRom;
     /** Holds whether the UTC is enabled. */
     bool                m_fEnabledUTC;
     /** Holds whether the secure boot is available. */
@@ -294,6 +299,7 @@ void UIMachineSettingsSystem::loadToCacheFrom(QVariant &data)
     oldSystemData.m_pointingHIDType = m_machine.GetPointingHIDType();
     oldSystemData.m_fEnabledIoApic = comFirmwareSettings.GetIOAPICEnabled();
     oldSystemData.m_fEnabledEFI = comFirmwareSettings.GetFirmwareType() >= KFirmwareType_EFI && comFirmwareSettings.GetFirmwareType() <= KFirmwareType_EFIDUAL;
+    oldSystemData.m_strEfiRom = m_machine.GetExtraData("VBoxInternal2/EfiRom").trimmed();
     oldSystemData.m_fEnabledUTC = comPlatform.GetRTCUseUTC();
     oldSystemData.m_fAvailableSecureBoot = comStoreLvl2.isNotNull();
     oldSystemData.m_fEnabledSecureBoot = oldSystemData.m_fAvailableSecureBoot
@@ -359,6 +365,7 @@ void UIMachineSettingsSystem::getFromCache()
     {
         m_pEditorMotherboardFeatures->setEnableIoApic(oldSystemData.m_fEnabledIoApic);
         m_pEditorMotherboardFeatures->setEnableEfi(oldSystemData.m_fEnabledEFI);
+        m_pEditorMotherboardFeatures->setEfiRom(oldSystemData.m_strEfiRom);
         m_pEditorMotherboardFeatures->setEnableUtcTime(oldSystemData.m_fEnabledUTC);
         m_pEditorMotherboardFeatures->setEnableSecureBoot(oldSystemData.m_fEnabledSecureBoot);
     }
@@ -425,6 +432,8 @@ void UIMachineSettingsSystem::putToCache()
                                          || (chipsetType() == KChipsetType_ICH9 && fx86Machine);
     if (m_pEditorMotherboardFeatures)
         newSystemData.m_fEnabledEFI = m_pEditorMotherboardFeatures->isEnabledEfi();
+    if (m_pEditorMotherboardFeatures)
+        newSystemData.m_strEfiRom = m_pEditorMotherboardFeatures->efiRom();
     if (m_pEditorMotherboardFeatures)
         newSystemData.m_fEnabledUTC = m_pEditorMotherboardFeatures->isEnabledUtcTime();
     if (m_pEditorMotherboardFeatures)
@@ -527,6 +536,29 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
                 "The I/O APIC feature is not currently enabled in the Motherboard section of the System page. "
                 "This is needed to support a chipset of type ICH9. "
                 "It will be enabled automatically if you confirm your changes.");
+        }
+
+        /* Custom UEFI firmware image test: */
+        if (   m_pEditorMotherboardFeatures
+            && m_pEditorMotherboardFeatures->isEnabledEfi()
+            && m_pEditorMotherboardFeatures->isCustomEfiFileSelected())
+        {
+            const QString strCustomEfiRom = m_pEditorMotherboardFeatures->efiRom();
+            if (strCustomEfiRom.isEmpty())
+            {
+                message.second << tr(
+                    "Custom UEFI firmware file mode is selected, but no firmware image file has been specified. "
+                    "Please choose a valid UEFI image (.fd, .rom, .bin) or switch to a built-in UEFI option.");
+                fPass = false;
+            }
+            else if (!QFileInfo::exists(strCustomEfiRom))
+            {
+                message.second << tr(
+                    "The selected custom UEFI firmware image <b>%1</b> does not exist or is not accessible. "
+                    "Please choose an existing firmware image file.")
+                    .arg(strCustomEfiRom);
+                fPass = false;
+            }
         }
 
         /* HID vs USB test: */
@@ -634,6 +666,7 @@ void UIMachineSettingsSystem::sltHandleFirmwareTypeChanged()
     /// @todo move all the System page editors to new encapsulated UISystemSettingsEditor class,
     ///       cause we are hiding logic in separate editors, not pages, this is the 1st bit of logic.
     m_pEditorBootOrder->setEnabled(!m_pEditorMotherboardFeatures->isEnabledEfi());
+    revalidate();
 }
 
 void UIMachineSettingsSystem::handleFilterChange()
@@ -789,7 +822,7 @@ void UIMachineSettingsSystem::prepareTabMotherboard()
             if (m_pEditorMotherboardFeatures)
             {
                 m_pTabMotherboard->addEditor(m_pEditorMotherboardFeatures);
-                pLayoutMotherboard->addWidget(m_pEditorMotherboardFeatures, 5, 0);
+                pLayoutMotherboard->addWidget(m_pEditorMotherboardFeatures, 5, 0, 1, 2);
             }
         }
 
@@ -907,6 +940,8 @@ void UIMachineSettingsSystem::prepareConnections()
             this, &UIMachineSettingsSystem::revalidate);
     connect(m_pEditorMotherboardFeatures, &UIMotherboardFeaturesEditor::sigChangedEfi,
             this, &UIMachineSettingsSystem::sltHandleFirmwareTypeChanged);
+    connect(m_pEditorMotherboardFeatures, &UIMotherboardFeaturesEditor::sigChangedEfiRom,
+            this, &UIMachineSettingsSystem::revalidate);
 
     /* Configure 'Processor' connections: */
     connect(m_pEditorVCPU, &UIVirtualCPUEditor::sigValueChanged,
@@ -1031,6 +1066,12 @@ bool UIMachineSettingsSystem::saveMotherboardData()
                 notifyOperationProgressError(UIErrorString::formatErrorInfo(comFirmwareSettings));
                 return false;
             }
+        }
+        /* Save custom UEFI firmware selection / path: */
+        if (fSuccess && isMachineOffline() && newSystemData.m_strEfiRom != oldSystemData.m_strEfiRom)
+        {
+            m_machine.SetExtraData("VBoxInternal2/EfiRom", newSystemData.m_strEfiRom);
+            fSuccess = m_machine.isOk();
         }
         /* Save whether UTC is enabled: */
         if (fSuccess && isMachineOffline() && newSystemData.m_fEnabledUTC != oldSystemData.m_fEnabledUTC)

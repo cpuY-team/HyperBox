@@ -1092,7 +1092,7 @@ protected:
     /** Handles translation event. */
     virtual void retranslateUi() RT_OVERRIDE
     {
-        setName(QApplication::translate("UIActionPool", "&About VirtualBox..."));
+        setName(QApplication::translate("UIActionPool", "&About HyperBox..."));
         setStatusTip(QApplication::translate("UIActionPool", "Display a window with product information"));
     }
 };

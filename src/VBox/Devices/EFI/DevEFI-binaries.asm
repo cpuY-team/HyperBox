@@ -48,6 +48,20 @@ end_amd64_firmware:
 EXPORTEDNAME_EX g_cbEfiFirmwareAmd64, object, 4
         dd  end_amd64_firmware - NAME(g_abEfiFirmwareAmd64)
 
+ALIGNDATA(64)
+EXPORTEDNAME_EX g_abEfiFirmwareAmd64CustomRgb, object, end_amd64_custom_rgb_firmware - NAME(g_abEfiFirmwareAmd64CustomRgb)
+        incbin "VBoxEFI-amd64-CUSTOM-RGB.fd"
+end_amd64_custom_rgb_firmware:
+EXPORTEDNAME_EX g_cbEfiFirmwareAmd64CustomRgb, object, 4
+        dd  end_amd64_custom_rgb_firmware - NAME(g_abEfiFirmwareAmd64CustomRgb)
+
+ALIGNDATA(64)
+EXPORTEDNAME_EX g_abFirmwareAmd64Libreboot, object, end_amd64_libreboot_firmware - NAME(g_abFirmwareAmd64Libreboot)
+        incbin "HyperBox-Libreboot-amd64.rom"
+end_amd64_libreboot_firmware:
+EXPORTEDNAME_EX g_cbFirmwareAmd64Libreboot, object, 4
+        dd  end_amd64_libreboot_firmware - NAME(g_abFirmwareAmd64Libreboot)
+
 %ifdef VBOX_WITH_VIRT_ARMV8
 ;
 ; The ARMv8 bits

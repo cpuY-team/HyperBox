@@ -1112,7 +1112,9 @@ if !defined(VBOX_ONLY_EXTPACKS) && "$(intersects $(KBUILD_TARGET_ARCH),$(VBOX_SU
   EFI/DevEFI-binaries.asm_ASINCS = $(PATH_STAGE)/$(INST_BIN)
   EFI/DevEFI-binaries.asm_DEPS   = \
   	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-x86.fd \
-  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64.fd
+  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64.fd \
+  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64-CUSTOM-RGB.fd \
+  	$(PATH_STAGE)/$(INST_BIN)HyperBox-Libreboot-amd64.rom
   ifdef VBOX_WITH_VIRT_ARMV8
    EFI/DevEFI-binaries.asm_DEPS   += \
    	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-arm32.fd \
@@ -1123,7 +1125,9 @@ if !defined(VBOX_ONLY_EXTPACKS) && "$(intersects $(KBUILD_TARGET_ARCH),$(VBOX_SU
   EFI/DevEFI-binaries.S_ASINCS = $(PATH_STAGE)/$(INST_BIN)
   EFI/DevEFI-binaries.S_DEPS   = \
   	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-x86.fd \
-  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64.fd
+  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64.fd \
+  	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-amd64-CUSTOM-RGB.fd \
+  	$(PATH_STAGE)/$(INST_BIN)HyperBox-Libreboot-amd64.rom
   ifdef VBOX_WITH_VIRT_ARMV8
    EFI/DevEFI-binaries.S_DEPS   += \
    	$(PATH_STAGE)/$(INST_BIN)VBoxEFI-arm32.fd \

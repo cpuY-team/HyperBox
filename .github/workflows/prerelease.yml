@@ -1,0 +1,391 @@
+name: Build & Publish HyperBox Pre-Release (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Pre-release tag (leave blank for prerelease-YYYYMMDD-<sha>)"
+        required: false
+        default: ""
+      release_name:
+        description: "Release title (optional)"
+        required: false
+        default: ""
+  push:
+    tags:
+      - "v*-*"
+      - "prerelease-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prerelease-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-win-amd64:
+    name: Windows x64 (Driverless WHPX/NEM)
+    runs-on: windows-2022
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout HyperBox
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Initialize kBuild submodule
+        shell: pwsh
+        run: |
+          git submodule update --init --depth 1 kBuild
+
+      - name: Compute release tag and metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $shortSha = (git rev-parse --short HEAD).Trim()
+          $dateStr  = Get-Date -Format "yyyyMMdd"
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.tag }}".Trim() -ne "") {
+            $tag = "${{ inputs.tag }}".Trim()
+          } else {
+            $tag = "prerelease-$dateStr-$shortSha"
+          }
+          if ("${{ inputs.release_name }}".Trim() -ne "") {
+            $title = "${{ inputs.release_name }}".Trim()
+          } else {
+            $title = "HyperBox Pre-Release ($tag)"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "short_sha=$shortSha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Tag: $tag | Title: $title | SHA: $shortSha"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache Qt 6.8.3 (msvc2022_64 + qtscxml)
+        id: cache-qt
+        uses: actions/cache@v4
+        with:
+          path: tools/win.amd64/qt
+          key: hyperbox-qt-6.8.3-msvc2022_64-v1
+
+      - name: Install Qt 6.8.3 via aqtinstall
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip aqtinstall
+          New-Item -ItemType Directory -Force -Path "tools\win.amd64\qt" | Out-Null
+          aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtscxml -O "tools\win.amd64\qt"
+
+      - name: Cache Windows build tools (WDK, NASM, YASM, libxslt)
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/win.amd64/nasm
+            tools/win.amd64/yasm
+            tools/win.amd64/libxslt
+            tools/win.amd64/sdk/wdk
+          key: hyperbox-win-tools-wdk26100-nasm21603-yasm130-v1
+
+      - name: Install NASM, YASM, libxslt, and Windows WDK NuGet
+        if: steps.cache-tools.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
+          New-Item -ItemType Directory -Force -Path "$root\tools\win.amd64\nasm", "$root\tools\win.amd64\yasm", "$root\tools\win.amd64\libxslt", "$root\tools\win.amd64\sdk\wdk" | Out-Null
+
+          Write-Host "=== Installing YASM 1.3.0 ==="
+          Invoke-WebRequest -Uri "https://www.tortall.net/projects/yasm/releases/yasm-1.3.0-win64.exe" -OutFile "$root\tools\win.amd64\yasm\yasm.exe"
+
+          Write-Host "=== Installing NASM 2.16.03 ==="
+          $nasmZip = "$env:TEMP\nasm-2.16.03-win64.zip"
+          Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip" -OutFile $nasmZip
+          Expand-Archive -Path $nasmZip -DestinationPath "$env:TEMP\nasm-extract" -Force
+          Copy-Item "$env:TEMP\nasm-extract\nasm-2.16.03\*" "$root\tools\win.amd64\nasm\" -Recurse -Force
+
+          Write-Host "=== Installing libxslt (xsltproc/xmllint) via MSYS2 UCRT64 ==="
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-libxslt mingw-w64-ucrt-x86_64-libxml2"
+          Copy-Item "C:\msys64\ucrt64\bin\xsltproc.exe" "$root\tools\win.amd64\libxslt\" -Force
+          Copy-Item "C:\msys64\ucrt64\bin\xmllint.exe"  "$root\tools\win.amd64\libxslt\" -Force
+          Copy-Item "C:\msys64\ucrt64\bin\*.dll"        "$root\tools\win.amd64\libxslt\" -Force
+
+          Write-Host "=== Downloading Microsoft.Windows.WDK.x64 10.0.26100.6584 NuGet ==="
+          $wdkNupkg = "$env:TEMP\wdk.zip"
+          Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584" -OutFile $wdkNupkg
+          Expand-Archive -Path $wdkNupkg -DestinationPath "$root\tools\win.amd64\sdk\wdk" -Force
+
+      - name: Prepare space-free VS 2022 & unified Windows SDK+WDK tree
+        id: envsetup
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
+          $rootFwd = $root -replace '\\','/'
+
+          # Space-free junction to VS 2022 installation
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath  = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath).Trim()
+          if (-not $vsPath) { throw "Visual Studio 2022 C++ tools not found!" }
+          New-Item -ItemType Directory -Force -Path "$root\tools\win.amd64\vcc" | Out-Null
+          $vsLink = "$root\tools\win.amd64\vcc\vs2022"
+          if (Test-Path $vsLink) { cmd /c rmdir "$vsLink" }
+          cmd /c mklink /J "$vsLink" "$vsPath" | Out-Null
+          $msvcDir = Get-ChildItem "$vsLink\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $msvcVer = $msvcDir.Name
+
+          # Space-free junction to host Windows 10/11 SDK
+          $sdkSrc = "${env:ProgramFiles(x86)}\Windows Kits\10"
+          $sdkVer = (Get-ChildItem "$sdkSrc\Include" -Directory | Where-Object { $_.Name -match '^10\.0\.' } | Sort-Object Name -Descending | Select-Object -First 1).Name
+          if (-not $sdkVer) { throw "Windows 10/11 SDK not found under $sdkSrc" }
+
+          # Merge WDK headers/libs with installed Windows SDK into tools/win.amd64/sdk/combined
+          $comb = "$root\tools\win.amd64\sdk\combined"
+          New-Item -ItemType Directory -Force -Path "$comb\Include\$sdkVer", "$comb\Lib\$sdkVer", "$comb\bin" | Out-Null
+          if (Test-Path "$comb\bin\$sdkVer") { cmd /c rmdir "$comb\bin\$sdkVer" }
+          cmd /c mklink /J "$comb\bin\$sdkVer" "$sdkSrc\bin\$sdkVer" | Out-Null
+
+          Write-Host "Merging Windows SDK $sdkVer + WDK into $comb ..."
+          robocopy "$sdkSrc\Include\$sdkVer" "$comb\Include\$sdkVer" /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy SDK Include failed ($LASTEXITCODE)" }
+          robocopy "$sdkSrc\Lib\$sdkVer"     "$comb\Lib\$sdkVer"     /E /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy SDK Lib failed ($LASTEXITCODE)" }
+
+          $wdkIncVer = (Get-ChildItem "$root\tools\win.amd64\sdk\wdk\c\Include" -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          $wdkLibVer = (Get-ChildItem "$root\tools\win.amd64\sdk\wdk\c\Lib"     -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+          robocopy "$wdkIncVer" "$comb\Include\$sdkVer" /E /XO /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy WDK Include failed ($LASTEXITCODE)" }
+          robocopy "$wdkLibVer" "$comb\Lib\$sdkVer"     /E /XO /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy WDK Lib failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+
+          # Also create sdk/10 junction for configure.py
+          $sdk10 = "$root\tools\win.amd64\sdk\10"
+          if (Test-Path $sdk10) { cmd /c rmdir "$sdk10" }
+          cmd /c mklink /J "$sdk10" "$comb" | Out-Null
+
+          $pythonExe = ((Get-Command python).Source) -replace '\\','/'
+          @"
+          # Auto-generated CI LocalConfig.kmk for HyperBox Windows x64
+          PATH_TOOL_VCC143                  := $rootFwd/tools/win.amd64/vcc/vs2022/VC/Tools/MSVC/$msvcVer
+          PATH_TOOL_VCC143AMD64             := $rootFwd/tools/win.amd64/vcc/vs2022/VC/Tools/MSVC/$msvcVer
+          SDK_WINSDK10_MAX_VERSION          := 10.0.99999.0
+          SDK_WINSDK10_VERSION              := $sdkVer
+          PATH_SDK_WINSDK10                 := $rootFwd/tools/win.amd64/sdk/combined
+          VBOX_PATH_WIN_SDK_ROOT            := $rootFwd/tools/win.amd64/sdk/combined
+          VBOX_PATH_WIN_SDK10_ROOT          := $rootFwd/tools/win.amd64/sdk/combined
+
+          VBOX_XSLTPROC                     := $rootFwd/tools/win.amd64/libxslt/xsltproc.exe
+          VBOX_XMLLINT                      := $rootFwd/tools/win.amd64/libxslt/xmllint.exe
+          VBOX_BLD_PYTHON                   := $pythonExe
+          PATH_TOOL_NASM                    := $rootFwd/tools/win.amd64/nasm
+          PATH_TOOL_YASM                    := $rootFwd/tools/win.amd64/yasm
+
+          VBOX_WITH_QT                      := 1
+          VBOX_WITH_QTGUI                   := 1
+          VBOX_WITH_ORACLE_QT               :=
+          VBOX_PATH_QT                      := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64
+          PATH_SDK_QT6                      := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64
+          PATH_SDK_QT6_BIN                  := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/bin
+          PATH_SDK_QT6_INC                  := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/include
+          PATH_SDK_QT6_LIB                  := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/lib
+          PATH_TOOL_QT6                     := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64
+          PATH_TOOL_QT6_BIN                 := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/bin
+          PATH_TOOL_QT6_LIBEXEC             := $rootFwd/tools/win.amd64/qt/6.8.3/msvc2022_64/bin
+
+          # Driverless WHPX/NEM mode
+          VBOX_WITH_HARDENING               :=
+          VBOX_WITHOUT_HARDENING            := 1
+          VBOX_WITH_DRIVERLESS_FORCED       := 1
+          VBOX_WITH_DRIVERLESS_NEM_FALLBACK := 1
+          VBOX_WITH_INSTALLER               :=
+          VBOX_WITH_VALIDATIONKIT           :=
+          VBOX_WITH_TESTCASES               :=
+          VBOX_WITH_TESTSUITE               :=
+          VBOX_WITH_ADDITIONS               :=
+          VBOX_WITH_UNATTENDED              :=
+          VBOX_WITH_NLS                     :=
+          VBOX_WITH_MAIN_NLS                :=
+          VBOX_WITH_VBOXMANAGE_NLS          :=
+          VBOX_WITHOUT_COMPILER_REDIST      := 1
+          VBOX_VCC_WERR                     :=
+          "@ | Set-Content -Path "$root\LocalConfig.kmk" -Encoding ASCII
+
+          "msvc_ver=$msvcVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "sdk_ver=$sdkVer"   | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "root_fwd=$rootFwd" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Configured MSVC=$msvcVer SDK=$sdkVer"
+
+      - name: Configure HyperBox (configure.py)
+        shell: cmd
+        run: |
+          call "%CD%\tools\win.amd64\vcc\vs2022\VC\Auxiliary\Build\vcvars64.bat"
+          set "PATH=%CD%\tools\win.amd64\libxslt;%CD%\tools\win.amd64\nasm;%CD%\tools\win.amd64\yasm;%PATH%"
+          python configure.py ^
+            --with-kbuild-path=%CD%\kBuild\kBuild ^
+            --disable-devtools ^
+            --disable-hardening ^
+            --disable-java ^
+            --disable-docs ^
+            --disable-gsoap ^
+            --disable-openwatcom ^
+            --disable-win-ddk ^
+            --disable-win-nsis ^
+            --disable-win-msi ^
+            --disable-win-wix ^
+            --disable-python_c_api ^
+            --disable-qt ^
+            --disable-libsdl2_ttf ^
+            --with-win-sdk10-path=%CD%\tools\win.amd64\sdk\combined ^
+            --with-nasm-path=%CD%\tools\win.amd64\nasm
+
+      - name: Build HyperBox (win.amd64 release)
+        shell: cmd
+        run: |
+          call "%CD%\tools\win.amd64\vcc\vs2022\VC\Auxiliary\Build\vcvars64.bat"
+          call env.bat
+          set "PATH_OUT_BASE=${{ steps.envsetup.outputs.root_fwd }}/out"
+          set "PATH=%CD%\kBuild\kBuild\bin\win.amd64;%CD%\tools\win.amd64\vcc\vs2022\VC\Tools\MSVC\${{ steps.envsetup.outputs.msvc_ver }}\bin\Hostx64\x64;%CD%\tools\win.amd64\yasm;%CD%\tools\win.amd64\nasm;%CD%\tools\win.amd64\libxslt;%PATH%"
+          set "KBUILD_DEVTOOLS=${{ steps.envsetup.outputs.root_fwd }}/tools"
+          set "PATH_DEVTOOLS=${{ steps.envsetup.outputs.root_fwd }}/tools"
+          kmk -j%NUMBER_OF_PROCESSORS% SDK_WINSDK10_MAX_VERSION=10.0.99999.0
+
+      - name: Deploy Qt 6.8.3 runtime & package portable Windows archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
+          $bin  = "$root\out\win.amd64\release\bin"
+          $qtBin = "$root\tools\win.amd64\qt\6.8.3\msvc2022_64\bin"
+          $tag  = "${{ steps.meta.outputs.tag }}"
+
+          # Deploy Qt 6.8.3 DLLs & plugins
+          & "$qtBin\windeployqt.exe" --release --no-translations --no-opengl-sw "$bin\VirtualBox.exe" "$bin\VirtualBoxVM.exe" "$bin\UICommon.dll"
+          foreach ($extraDll in @("Qt6StateMachine.dll", "Qt6Scxml.dll", "Qt6Xml.dll", "Qt6PrintSupport.dll")) {
+            if (Test-Path "$qtBin\$extraDll") {
+              Copy-Item "$qtBin\$extraDll" "$bin\" -Force
+            }
+          }
+
+          # Copy MSVC runtime DLLs from VS 2022 redist so portable package runs on clean Windows 10/11
+          $redist = Get-ChildItem "$root\tools\win.amd64\vcc\vs2022\VC\Redist\MSVC" -Recurse -Filter "vcruntime140.dll" -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'x64\\Microsoft\.VC.*CRT' } | Select-Object -First 1
+          if ($redist) {
+            Copy-Item (Join-Path $redist.DirectoryName "*.dll") "$bin\" -Force
+          }
+
+          # Create COM helper scripts for portable usage
+          @'
+          @echo off
+          setlocal
+          NET FILE 1>NUL 2>NUL
+          if errorlevel 1 (
+              echo Requesting Administrator privileges to register HyperBox COM servers...
+              powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+              exit /b
+          )
+          echo Stopping any running VBoxSVC / VBoxSDS processes...
+          taskkill /F /IM VBoxSVC.exe 2>NUL
+          taskkill /F /IM VBoxSDS.exe 2>NUL
+          net stop VBoxSDS 2>NUL
+          echo Registering HyperBox COM servers from %~dp0 ...
+          call "%~dp0comregister.cmd"
+          echo.
+          echo HyperBox COM registered! You can now launch:
+          echo   %~dp0VirtualBox.exe
+          echo.
+          pause
+          '@ | Set-Content -Path "$bin\switch-to-hyperbox.cmd" -Encoding ASCII
+
+          @'
+          @echo off
+          setlocal
+          NET FILE 1>NUL 2>NUL
+          if errorlevel 1 (
+              echo Requesting Administrator privileges to restore Oracle VirtualBox COM servers...
+              powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+              exit /b
+          )
+          taskkill /F /IM VBoxSVC.exe 2>NUL
+          taskkill /F /IM VBoxSDS.exe 2>NUL
+          net stop VBoxSDS 2>NUL
+          set "ORACLE_VBOX=C:\Program Files\Oracle\VirtualBox"
+          "%ORACLE_VBOX%\VBoxSVC.exe" /RegServer
+          "%ORACLE_VBOX%\VBoxSDS.exe" /RegService
+          "%windir%\system32\regsvr32.exe" /s "%ORACLE_VBOX%\VBoxC.dll"
+          if exist "%ORACLE_VBOX%\x86\VBoxClient-x86.dll" "%windir%\syswow64\regsvr32.exe" /s "%ORACLE_VBOX%\x86\VBoxClient-x86.dll"
+          if exist "%ORACLE_VBOX%\VBoxProxyStub.dll" "%windir%\system32\regsvr32.exe" /s "%ORACLE_VBOX%\VBoxProxyStub.dll"
+          if exist "%ORACLE_VBOX%\x86\VBoxProxyStub-x86.dll" "%windir%\syswow64\regsvr32.exe" /s "%ORACLE_VBOX%\x86\VBoxProxyStub-x86.dll"
+          echo Oracle VirtualBox COM restored!
+          pause
+          '@ | Set-Content -Path "$bin\restore-oracle-vbox.cmd" -Encoding ASCII
+
+          # Stage portable bundle (excluding large .pdb / .lib / .exp files)
+          $stage = "$root\dist\HyperBox-$tag-win-amd64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          robocopy "$bin" "$stage" /E /XF *.pdb *.lib *.exp *.ilk /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy stage failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+          Copy-Item "$root\README.md","$root\ROADMAP.md" "$stage\" -Force
+          New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
+          if (Test-Path "$root\docs\FIRMWARE.md") {
+            Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force
+          }
+
+          # Sanity checks
+          & "$stage\VBoxManage.exe" --version
+          $prodName = (Get-Item "$stage\VirtualBox.exe").VersionInfo.ProductName
+          Write-Host "VirtualBox.exe ProductName: $prodName"
+          if ($prodName -ne "HyperBox") { throw "Expected ProductName 'HyperBox', got '$prodName'" }
+
+          $zipPath = "$root\dist\HyperBox-$tag-win-amd64.zip"
+          Compress-Archive -Path "$stage\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  HyperBox-$tag-win-amd64.zip" | Set-Content -Path "$root\dist\SHA256SUMS.txt" -Encoding ASCII
+          Get-Item $zipPath, "$root\dist\SHA256SUMS.txt" | Select-Object Name,Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HyperBox-${{ steps.meta.outputs.tag }}-win-amd64
+          path: |
+            dist/HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip
+            dist/SHA256SUMS.txt
+          retention-days: 14
+
+      - name: Publish GitHub Pre-Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          prerelease: true
+          draft: false
+          generate_release_notes: true
+          body: |
+            > [!WARNING]
+            > **Pre-Release — Tested on Windows (`win.amd64`) Only**
+            > This build runs in **driverless WHPX/NEM mode** on Windows 10/11 x64 (requires **Windows Hypervisor Platform** enabled in Windows Features). Linux and macOS builds are currently untested.
+
+            ### Included Firmware Options (`Settings → System → Motherboard → Enable EFI → Firmware Image`)
+            1. **Stock UEFI (Default)** (`VBoxEFI-amd64.fd`)
+            2. **Custom RGB UEFI** (`VBoxEFI-amd64-CUSTOM-RGB.fd`)
+            3. **Libreboot Full** (`HyperBox-Libreboot-amd64.rom` — coreboot 25.06 + SeaBIOS + GRUB2 + U-Boot UEFI + MemTest86+ + SeaVGABIOS)
+            4. **Custom File...** (external `.fd` / `.rom` / `.bin`)
+
+            ### Quick Start (Windows 10/11 x64)
+            1. Extract `HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip` to a folder (e.g., `C:\HyperBox`).
+            2. Run **`switch-to-hyperbox.cmd`** as Administrator to register HyperBox's COM servers *(if you also have Oracle VirtualBox installed, run `restore-oracle-vbox.cmd` to switch back at any time)*.
+            3. Launch **`VirtualBox.exe`** (window title: **HyperBox**).
+
+            See [`docs/FIRMWARE.md`](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/docs/FIRMWARE.md) for full architecture, usage, and troubleshooting details.
+          files: |
+            dist/HyperBox-${{ steps.meta.outputs.tag }}-win-amd64.zip
+            dist/SHA256SUMS.txt

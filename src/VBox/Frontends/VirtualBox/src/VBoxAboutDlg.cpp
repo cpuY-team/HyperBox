@@ -103,11 +103,11 @@ void VBoxAboutDlg::paintEvent(QPaintEvent *)
 
 void VBoxAboutDlg::sltRetranslateUI()
 {
-    setWindowTitle(tr("VirtualBox - About"));
+    setWindowTitle(tr("HyperBox - About"));
 
     if (m_pLabel)
     {
-        const QString strAboutText = tr("VirtualBox Graphical User Interface");
+        const QString strAboutText = tr("HyperBox Graphical User Interface");
 #ifdef VBOX_BLEEDING_EDGE
         const QString strVersionText = "EXPERIMENTAL build %1 - " + QString(VBOX_BLEEDING_EDGE);
 #else

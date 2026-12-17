@@ -8,7 +8,7 @@
 
 | # | Objective | Scope / Platform | Priority Track | Status |
 |---|-----------|------------------|----------------|--------|
-| 1 | [Custom BIOS / EFI](#1-custom-bios--efi) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
+| 1 | [Custom BIOS / EFI](#1-custom-bios--efi) | All Hosts | Phase 1 — Core Foundation | `[~]` In Progress |
 | 2 | [Serial Console](#2-serial-console) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
 | 3 | [Custom GPU / CPU (Spoofing)](#3-custom-gpu--cpu-spoofing) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
 | 4 | [Expanded Media Format Support](#4-expanded-media-format-support-ajout-de-plus-de-support-de-média) | All Hosts | Phase 1 — Core Foundation | `[ ]` Planned |
@@ -37,9 +37,12 @@
   - `src/VBox/Main/` (machine XML schema / API properties)
   - `src/VBox/Frontends/VBoxManage/` & `src/VBox/Frontends/VirtualBox/`
 - **Milestones**:
-  - [ ] First-class `VBoxManage` & GUI options to specify custom BIOS ROM / UEFI code + NVRAM files.
-  - [ ] Support custom ACPI SSDT/DSDT table injection and `fw_cfg` entries.
-  - [ ] Clean validation and safe fallback if a custom firmware image fails to load.
+  - [x] Built-in Custom RGB UEFI (`VBoxEFI-amd64-CUSTOM-RGB.fd`) alongside Stock UEFI (`VBoxEFI-amd64.fd`), embedded in `VBoxDD2` and selectable via VM Settings → System → Motherboard (`Firmware Image`) or `VBoxInternal2/EfiRom` extradata.
+  - [x] Built-in full **Libreboot** port (`HyperBox-Libreboot-amd64.rom`: coreboot + SeaBIOS + GRUB2 + U-Boot + Memtest86+ + SeaVGABIOS) as a 3rd prebuilt firmware option, with Coreboot ROM loader (`DevPcBios.cpp`) and extended QEMU `fw_cfg` support (`DevQemuFwCfg.cpp`).
+  - [x] GUI option to browse and load any external custom UEFI/Coreboot firmware image (`.fd`, `.rom`, `.bin`) with validation.
+  - [ ] First-class `VBoxManage` flags for custom BIOS ROM / UEFI code + NVRAM files.
+  - [ ] Support custom legacy BIOS ROM selection in GUI/CLI, custom ACPI SSDT/DSDT table injection, and `fw_cfg` entries.
+  - [ ] Clean runtime fallback if a custom firmware image fails to load.
 
 ---
 
