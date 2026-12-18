@@ -362,6 +362,13 @@ typedef enum VBOXOSTYPE
     VBOXOSTYPE_MacOS1011_x64    = 0xB7100,
     VBOXOSTYPE_MacOS1012_x64    = 0xB8100,
     VBOXOSTYPE_MacOS1013_x64    = 0xB9100,
+    VBOXOSTYPE_MacOS1014_x64    = 0xBA100,
+    VBOXOSTYPE_MacOS1015_x64    = 0xBB100,
+    VBOXOSTYPE_MacOS11_x64      = 0xBC100,
+    VBOXOSTYPE_MacOS12_x64      = 0xBD100,
+    VBOXOSTYPE_MacOS13_x64      = 0xBE100,
+    VBOXOSTYPE_MacOS14_x64      = 0xBF100,
+    VBOXOSTYPE_MacOS15_x64      = 0xBF101,
     /** @} */
     /** @name Other OSes and stuff
      * @{ */

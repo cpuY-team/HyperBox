@@ -33,7 +33,7 @@ Because `WHvMapGpaRange` only registers the host virtual-address backing without
 - **Fix** (`src/VBox/Devices/EFI/FlashCore.h`, `src/VBox/Devices/EFI/FlashCore.cpp`, `src/VBox/Devices/EFI/DevEFI.cpp`):
   - Backed the page-aligned EFI NVRAM flash with an `MMIO2` region (`PDMDevHlpMmio2Create` + `flashR3InitWithBacking`).
   - In Read-Array mode (`FLASH_CMD_ARRAY_READ` / `0xFF`, `cBusCycle == 0`), attached a `PGMPHYSHANDLERKIND_WRITE` physical handler so guest reads execute directly in hardware at RAM speed (zero VM-exits after first page touch) while any write traps to `efiR3FlashPhysHandler`.
-  - When a CFI command switches out of Read-Array mode (e.g., Read ID `0x90`, Read Status `0x70`, Write `0x40`, Erase `0x20`), `efiR3FlashSyncMapping()` transparently swaps to `PGMPHYSHANDLERKIND_ALL`, then restores direct read-only mode as soon as `0xFF` / `FLASH_CMD_STS_CLEAR` returns to Read-Array mode (and on VM reset / saved-state restore).
+  - When a CFI command switches out of Read-Array mode (e.g., Read ID `0x90`, Read Status `0x70`, Write `0x40`, Erase `0x20`), `efiR3FlashSyncMapping()` transparently swaps to `PGMPHYSHANDLERKIND_ALL`, and uses a 16-read hysteresis counter (`cFlashReadArrayReads`) before restoring `PGMPHYSHANDLERKIND_WRITE` so multi-byte NVRAM writes (such as first-boot `FaultTolerantWriteDxe` initialization) do not thrash WHPX GPA mappings (VM reset and saved-state restore switch immediately).
 
 ---
 
@@ -53,6 +53,9 @@ Across a guest-initiated reboot (ACPI/CF9/keyboard-controller reset) or `VBoxMan
   - Implemented `nemR3NativeResetCpu(PVMCPU, bool)` to:
     1. Reset all per-vCPU NEM software interrupt/debug tracking fields and clear `pVCpu->cpum.GstCtx.fExtrn = 0` so full reset architectural & XSAVE state is pushed to Hyper-V on next entry.
     2. Clear `WHvRegisterPendingInterruption`, `WHvRegisterPendingEvent`, `WHvRegisterInterruptState`, `WHvX64RegisterDeliverabilityNotifications` (and `WHvRegisterInternalActivityState` when `fLocalApicEmulation` is active) via a single batched `WHvSetVirtualProcessorRegisters` call, with a per-register fallback for older Windows 10 builds.
+- **`src/VBox/VMM/VMMR3/target-x86/CPUMR3CpuId-x86.cpp` (`IA32_MTRR_CAP` / `RDMSR 0x210` `#GP` fix on WHPX)**:
+  - **Root Cause**: Upstream `CPUMR3CpuId-x86.cpp` defaulted `MtrrVarCountIsVirtual = true`, advertising `IA32_MTRR_CAP.VCNT = 16` (`0x510`), whereas Windows Hyper-V WHPX does not allow overriding `WHvX64RegisterMsrMtrrCap` and executes variable MTRR MSRs natively in hardware (8 variable MTRRs `0x200..0x20F` on AMD hosts and WHPX). On UEFI reboots (especially 4+ vCPUs), when `EM` ExitOpt/IEM emulated `RDMSR(0xFE)` and returned `VCNT = 16`, `CpuDxe.efi` looped `0..15` and hit `#GP(0)` on `RDMSR(0x210)` (`IA32_MTRR_PHYSBASE8`) in WHPX, entering `CpuDeadLoop()` permanently right after `PciHostBridgeDxe.efi`.
+  - **Fix**: Default `MtrrVarCountIsVirtual = false` under Windows WHPX (`VM_IS_NEM_ENABLED(pVM)`) and clamp non-virtualized `cGuestVarRangeRegs` to `8` on Windows NEM (also protecting Intel guest CPU profiles like `Core i7-6700K` with `VCNT = 10` on AMD hosts). Verified **5/5 consecutive 4-vCPU UEFI resets** passing `PciHostBridgeDxe` (`DXE_AP=9`) to `BdsDxe` with zero `#GP` exceptions.
 
 ---
 

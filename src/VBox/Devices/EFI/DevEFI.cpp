@@ -212,6 +212,9 @@ typedef struct DEVEFIR3
     bool                    fFlashHandlerRegistered;
     /** True when hFlashWriteHandlerType (direct read-only) is active; false for command mode. */
     bool                    fFlashReadArrayMapped;
+    /** Consecutive Read-Array reads seen in command mode before re-enabling direct MMIO2 reads
+     *  (hysteresis prevents WHPX GPA map/unmap thrashing during multi-byte NVRAM writes). */
+    uint32_t                cFlashReadArrayReads;
 
     /**
      * NVRAM port - LUN\#0.
@@ -936,6 +939,7 @@ static void efiR3FlashSyncMapping(PPDMDEVINS pDevIns)
     {
         pThisCC->fFlashHandlerRegistered = true;
         pThisCC->fFlashReadArrayMapped   = fWantReadArray;
+        pThisCC->cFlashReadArrayReads    = 0;
     }
 }
 
@@ -961,9 +965,19 @@ efiR3FlashPhysHandler(PVM pVM, PVMCPU pVCpu, RTGCPHYS GCPhys, void *pvPhys, void
     if (enmAccessType == PGMACCESSTYPE_WRITE)
     {
         VBOXSTRICTRC rcStrict = flashWrite(&pThis->Flash, off, pvBuf, cbBuf);
-        efiR3FlashSyncMapping(pDevIns);
+        pThisCC->cFlashReadArrayReads = 0;
+        /* Switch out of direct Read-Array mode immediately on CFI commands, but defer
+         * re-enabling direct mode until a burst of Read-Array reads occurs so multi-byte
+         * NVRAM writes (e.g. first-boot FaultTolerantWriteDxe) do not thrash WHPX mappings. */
+        if (!flashIsInReadArrayMode(&pThis->Flash))
+            efiR3FlashSyncMapping(pDevIns);
         return rcStrict;
     }
+
+    if (   !pThisCC->fFlashReadArrayMapped
+        && flashIsInReadArrayMode(&pThis->Flash)
+        && ++pThisCC->cFlashReadArrayReads >= 16)
+        efiR3FlashSyncMapping(pDevIns);
 
     return flashRead(&pThis->Flash, off, pvBuf, cbBuf);
 }

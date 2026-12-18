@@ -16,6 +16,20 @@ on:
         required: false
         type: boolean
         default: true
+      include_macos:
+        description: "Include macOS arm64 build (disabled by default due to GitHub macOS arm64 runner capacity; or use Build macOS workflow)"
+        required: false
+        type: boolean
+        default: false
+      macos_runner:
+        description: "GitHub-hosted macOS arm64 runner label (when include_macos is true)"
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
   push:
     tags:
       - "v*-*"
@@ -41,7 +55,7 @@ jobs:
       short_sha: ${{ steps.meta.outputs.short_sha }}
     steps:
       - name: Checkout HyperBox
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: false
@@ -76,7 +90,7 @@ jobs:
           ls -lh "dist/HyperBox-${TAG}-src.tar.xz"
 
       - name: Upload source archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-src
           path: dist/HyperBox-*-src.tar.xz
@@ -92,7 +106,7 @@ jobs:
     timeout-minutes: 180
     steps:
       - name: Checkout HyperBox
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: false
@@ -102,13 +116,13 @@ jobs:
         run: git submodule update --init --depth 1 kBuild
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache Qt 6.8.3 (msvc2022_64 + qtscxml)
         id: cache-qt
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tools/win.amd64/qt
           key: hyperbox-qt-6.8.3-msvc2022_64-v1
@@ -123,7 +137,7 @@ jobs:
 
       - name: Cache Windows build tools (WDK, NASM, YASM, libxslt)
         id: cache-tools
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             tools/win.amd64/nasm
@@ -359,6 +373,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
           if (Test-Path "$root\docs\FIRMWARE.md") { Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force }
           if (Test-Path "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md") { Copy-Item "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md" "$stage\docs\" -Force }
+          if (Test-Path "$root\docs\MACOS-USB3.md") { Copy-Item "$root\docs\MACOS-USB3.md" "$stage\docs\" -Force }
 
           & "$stage\VBoxManage.exe" --version
           $prodName = (Get-Item "$stage\VirtualBox.exe").VersionInfo.ProductName
@@ -367,7 +382,7 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath "$root\dist\HyperBox-$tag-Win_amd64.zip" -CompressionLevel Optimal -Force
 
       - name: Upload Windows x64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-win-amd64
           path: dist/HyperBox-*-Win_amd64.zip
@@ -388,19 +403,19 @@ jobs:
             runner: ubuntu-24.04
             aqt_host: linux
             aqt_arch: linux_gcc_64
-            multilib: "gcc-multilib g++-multilib"
+            extra_pkgs: "gcc-multilib g++-multilib"
             experimental: false
           - arch: arm64
             runner: ubuntu-24.04-arm
             aqt_host: linux_arm64
             aqt_arch: linux_gcc_arm64
-            multilib: ""
+            extra_pkgs: "llvm"
             experimental: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
       - name: Checkout HyperBox
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: false
@@ -412,7 +427,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            acpica-tools build-essential bzip2 flex bison g++ gcc ${{ matrix.multilib }} \
+            acpica-tools build-essential bzip2 flex bison g++ gcc ${{ matrix.extra_pkgs }} \
             libasound2-dev libcap-dev libcurl4-openssl-dev libdevmapper-dev libegl1-mesa-dev \
             libgl1-mesa-dev libidl-dev liblzf-dev liblzma-dev libogg-dev libopus-dev \
             libpam0g-dev libpng-dev libpulse-dev libsdl2-dev libssl-dev libtpms-dev \
@@ -423,7 +438,7 @@ jobs:
 
       - name: Cache Qt 6.8.3 (${{ matrix.arch }})
         id: cache-qt
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tools/linux.${{ matrix.arch }}/qt
           key: hyperbox-qt-6.8.3-linux-${{ matrix.arch }}-v2
@@ -515,6 +530,7 @@ jobs:
           cp README.md ROADMAP.md "$STAGE/"
           [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
           [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
+          [ -f docs/MACOS-USB3.md ] && cp docs/MACOS-USB3.md "$STAGE/docs/"
 
           cat > "$STAGE/hyperbox.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -532,7 +548,7 @@ jobs:
           ls -lh dist/HyperBox-${TAG}-Linux_${ARCH}*
 
       - name: Upload Linux ${{ matrix.arch }} artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-linux-${{ matrix.arch }}
           path: |
@@ -547,18 +563,19 @@ jobs:
   build-macos:
     name: macOS (${{ matrix.arch }})
     needs: prepare
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos == true
     continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: ${{ inputs.macos_runner || 'macos-15' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
       - name: Checkout HyperBox
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           submodules: false
@@ -570,8 +587,12 @@ jobs:
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
-          brew install acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm
+          brew install --overwrite acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm || true
+          for pkg in acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm; do
+            brew list --versions "$pkg" >/dev/null || brew install --overwrite "$pkg"
+          done
 
       - name: Configure & build HyperBox (darwin.${{ matrix.arch }})
         run: |
@@ -581,7 +602,9 @@ jobs:
           QT_DIR="$(brew --prefix qt)"
           QT_LIBEXEC="$QT_DIR/share/qt/libexec"
           [ -d "$QT_DIR/libexec" ] && QT_LIBEXEC="$QT_DIR/libexec"
+          MACOS_SDK="$(xcrun --show-sdk-path)"
           echo "Using Homebrew Qt6 at: $QT_DIR (libexec: $QT_LIBEXEC)"
+          echo "Using macOS SDK at: $MACOS_SDK"
 
           export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/opt/openssl@3/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           export PATH="$QT_DIR/bin:$QT_LIBEXEC:$BREW_PREFIX/bin:$PATH"
@@ -620,6 +643,8 @@ jobs:
             --disable-openwatcom \
             --disable-python_c_api \
             --disable-libsdl2_ttf \
+            --with-qt-path="$QT_DIR" \
+            --with-macossdk-path="$MACOS_SDK" \
             --with-openssl-path="$BREW_PREFIX/opt/openssl@3"
 
           source env.sh
@@ -649,12 +674,13 @@ jobs:
             cp README.md ROADMAP.md "$STAGE/"
             [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
             [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
+            [ -f docs/MACOS-USB3.md ] && cp docs/MACOS-USB3.md "$STAGE/docs/"
             hdiutil create -volname "HyperBox ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
           fi
           ls -lh "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
 
       - name: Upload macOS ${{ matrix.arch }} artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist-macos-${{ matrix.arch }}
           path: dist/HyperBox-*-OSX_${{ matrix.arch }}.dmg
@@ -671,7 +697,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -693,7 +719,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Pre-Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ${{ needs.prepare.outputs.title }}
@@ -714,6 +740,11 @@ jobs:
             2. **Custom RGB UEFI** (`VBoxEFI-amd64-CUSTOM-RGB.fd`)
             3. **Libreboot Full** (`HyperBox-Libreboot-amd64.rom` — coreboot 25.06 + SeaBIOS + GRUB2 + U-Boot UEFI + MemTest86+ + SeaVGABIOS)
             4. **Custom File...** (external `.fd` / `.rom` / `.bin`)
+
+            ### Highlights
+            - **Native USB 3.0 (xHCI)** enabled out-of-the-box without requiring the Oracle Extension Pack (selectable xHCI chip models via `VBoxInternal2/XhciChipType`).
+            - **macOS Guest Support & Apple SMC Spoofing GUI** (`Settings → System → Motherboard → Apple SMC Spoofing`) with Mac model profiles, custom overrides (revision, branch, platform, battery, temperature, OSK), Intel TSC frequency CPUID synthesis, and AMD Ryzen WHPX compatibility.
+            - **AMD Ryzen Zen 4/5 & Windows WHPX Optimizations** (dual-CCD awareness, faster UEFI/NVRAM boot, reboot stability).
 
             ### Quick Start
             - **Windows x64 (`Win_amd64.zip`)**: Enable **Windows Hypervisor Platform** in Windows Features → extract ZIP → run `switch-to-hyperbox.cmd` as Administrator → launch `VirtualBox.exe` (window title: **HyperBox**). Run `restore-oracle-vbox.cmd` anytime to restore Oracle VirtualBox COM registration.

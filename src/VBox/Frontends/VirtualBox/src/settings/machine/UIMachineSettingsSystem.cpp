@@ -80,6 +80,13 @@ struct UIDataSettingsMachineSystem
         , m_fAvailableSecureBoot(false)
         , m_fEnabledSecureBoot(false)
         , m_fResetSecureBoot(false)
+        , m_strSmcProfile(QString())
+        , m_strSmcRevision(QString())
+        , m_strSmcBranch(QString())
+        , m_strSmcPlatform(QString())
+        , m_strSmcBatteryCount(QString())
+        , m_strSmcCpuTempC(QString())
+        , m_strSmcDeviceKey(QString())
         /* CPU data: */
         , m_cCPUCount(-1)
         , m_iCPUExecCap(-1)
@@ -112,6 +119,13 @@ struct UIDataSettingsMachineSystem
                && (m_fAvailableSecureBoot == other.m_fAvailableSecureBoot)
                && (m_fEnabledSecureBoot == other.m_fEnabledSecureBoot)
                && (m_fResetSecureBoot == other.m_fResetSecureBoot)
+               && (m_strSmcProfile == other.m_strSmcProfile)
+               && (m_strSmcRevision == other.m_strSmcRevision)
+               && (m_strSmcBranch == other.m_strSmcBranch)
+               && (m_strSmcPlatform == other.m_strSmcPlatform)
+               && (m_strSmcBatteryCount == other.m_strSmcBatteryCount)
+               && (m_strSmcCpuTempC == other.m_strSmcCpuTempC)
+               && (m_strSmcDeviceKey == other.m_strSmcDeviceKey)
                /* CPU data: */
                && (m_cCPUCount == other.m_cCPUCount)
                && (m_iCPUExecCap == other.m_iCPUExecCap)
@@ -161,6 +175,20 @@ struct UIDataSettingsMachineSystem
     bool                m_fEnabledSecureBoot;
     /** Holds whether the secure boot is reseted. */
     bool                m_fResetSecureBoot;
+    /** Holds the Apple SMC spoofing profile (empty = Auto, "off" = Disabled). */
+    QString             m_strSmcProfile;
+    /** Holds the optional Apple SMC revision override. */
+    QString             m_strSmcRevision;
+    /** Holds the optional Apple SMC branch override. */
+    QString             m_strSmcBranch;
+    /** Holds the optional Apple SMC platform override. */
+    QString             m_strSmcPlatform;
+    /** Holds the optional Apple SMC battery count override. */
+    QString             m_strSmcBatteryCount;
+    /** Holds the optional Apple SMC CPU temperature override (C). */
+    QString             m_strSmcCpuTempC;
+    /** Holds the optional Apple SMC OSK device key override. */
+    QString             m_strSmcDeviceKey;
 
     /** Holds the CPU count. */
     int   m_cCPUCount;
@@ -306,6 +334,13 @@ void UIMachineSettingsSystem::loadToCacheFrom(QVariant &data)
                                        ? comStoreLvl2.GetSecureBootEnabled()
                                        : false;
     oldSystemData.m_fResetSecureBoot = false;
+    oldSystemData.m_strSmcProfile = m_machine.GetExtraData("VBoxInternal2/SmcProfile").trimmed();
+    oldSystemData.m_strSmcRevision = m_machine.GetExtraData("VBoxInternal2/SmcRevision").trimmed();
+    oldSystemData.m_strSmcBranch = m_machine.GetExtraData("VBoxInternal2/SmcBranch").trimmed();
+    oldSystemData.m_strSmcPlatform = m_machine.GetExtraData("VBoxInternal2/SmcPlatform").trimmed();
+    oldSystemData.m_strSmcBatteryCount = m_machine.GetExtraData("VBoxInternal2/SmcBatteryCount").trimmed();
+    oldSystemData.m_strSmcCpuTempC = m_machine.GetExtraData("VBoxInternal2/SmcCpuTempC").trimmed();
+    oldSystemData.m_strSmcDeviceKey = m_machine.GetExtraData("VBoxInternal2/SmcDeviceKey");
 
     /* Gather old 'Processor' data: */
     oldSystemData.m_cCPUCount = oldSystemData.m_fSupportedHwVirtEx ? m_machine.GetCPUCount() : 1;
@@ -368,6 +403,13 @@ void UIMachineSettingsSystem::getFromCache()
         m_pEditorMotherboardFeatures->setEfiRom(oldSystemData.m_strEfiRom);
         m_pEditorMotherboardFeatures->setEnableUtcTime(oldSystemData.m_fEnabledUTC);
         m_pEditorMotherboardFeatures->setEnableSecureBoot(oldSystemData.m_fEnabledSecureBoot);
+        m_pEditorMotherboardFeatures->setSmcProfile(oldSystemData.m_strSmcProfile);
+        m_pEditorMotherboardFeatures->setSmcRevision(oldSystemData.m_strSmcRevision);
+        m_pEditorMotherboardFeatures->setSmcBranch(oldSystemData.m_strSmcBranch);
+        m_pEditorMotherboardFeatures->setSmcPlatform(oldSystemData.m_strSmcPlatform);
+        m_pEditorMotherboardFeatures->setSmcBatteryCount(oldSystemData.m_strSmcBatteryCount);
+        m_pEditorMotherboardFeatures->setSmcCpuTempC(oldSystemData.m_strSmcCpuTempC);
+        m_pEditorMotherboardFeatures->setSmcDeviceKey(oldSystemData.m_strSmcDeviceKey);
     }
 
     /* Load old 'Processor' data from cache: */
@@ -441,6 +483,13 @@ void UIMachineSettingsSystem::putToCache()
         newSystemData.m_fAvailableSecureBoot = m_pCache->base().m_fAvailableSecureBoot;
         newSystemData.m_fEnabledSecureBoot = m_pEditorMotherboardFeatures->isEnabledSecureBoot();
         newSystemData.m_fResetSecureBoot = m_pEditorMotherboardFeatures->isResetSecureBoot();
+        newSystemData.m_strSmcProfile = m_pEditorMotherboardFeatures->smcProfile();
+        newSystemData.m_strSmcRevision = m_pEditorMotherboardFeatures->smcRevision();
+        newSystemData.m_strSmcBranch = m_pEditorMotherboardFeatures->smcBranch();
+        newSystemData.m_strSmcPlatform = m_pEditorMotherboardFeatures->smcPlatform();
+        newSystemData.m_strSmcBatteryCount = m_pEditorMotherboardFeatures->smcBatteryCount();
+        newSystemData.m_strSmcCpuTempC = m_pEditorMotherboardFeatures->smcCpuTempC();
+        newSystemData.m_strSmcDeviceKey = m_pEditorMotherboardFeatures->smcDeviceKey();
     }
 
     /* Gather 'Processor' data: */
@@ -558,6 +607,18 @@ bool UIMachineSettingsSystem::validate(QList<UIValidationMessage> &messages)
                     "Please choose an existing firmware image file.")
                     .arg(strCustomEfiRom);
                 fPass = false;
+            }
+        }
+
+        /* Apple SMC OSK key length warning: */
+        if (m_pEditorMotherboardFeatures)
+        {
+            const QString strSmcKey = m_pEditorMotherboardFeatures->smcDeviceKey();
+            if (!strSmcKey.isEmpty() && strSmcKey.toUtf8().size() != 64)
+            {
+                message.second << tr(
+                    "The configured Apple SMC OSK key is <b>%1</b> bytes long; macOS expects a <b>64-byte</b> OSK string.")
+                    .arg(strSmcKey.toUtf8().size());
             }
         }
 
@@ -942,6 +1003,10 @@ void UIMachineSettingsSystem::prepareConnections()
             this, &UIMachineSettingsSystem::sltHandleFirmwareTypeChanged);
     connect(m_pEditorMotherboardFeatures, &UIMotherboardFeaturesEditor::sigChangedEfiRom,
             this, &UIMachineSettingsSystem::revalidate);
+    connect(m_pEditorMotherboardFeatures, &UIMotherboardFeaturesEditor::sigChangedSmc,
+            this, &UIMachineSettingsSystem::revalidate);
+    connect(m_pEditorMotherboardFeatures, &UIMotherboardFeaturesEditor::sigChangedSmc,
+            this, &UIMachineSettingsSystem::updateMinimumLayoutHint);
 
     /* Configure 'Processor' connections: */
     connect(m_pEditorVCPU, &UIVirtualCPUEditor::sigValueChanged,
@@ -1071,6 +1136,42 @@ bool UIMachineSettingsSystem::saveMotherboardData()
         if (fSuccess && isMachineOffline() && newSystemData.m_strEfiRom != oldSystemData.m_strEfiRom)
         {
             m_machine.SetExtraData("VBoxInternal2/EfiRom", newSystemData.m_strEfiRom);
+            fSuccess = m_machine.isOk();
+        }
+        /* Save Apple SMC spoofing settings: */
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcProfile != oldSystemData.m_strSmcProfile)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcProfile", newSystemData.m_strSmcProfile);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcRevision != oldSystemData.m_strSmcRevision)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcRevision", newSystemData.m_strSmcRevision);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcBranch != oldSystemData.m_strSmcBranch)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcBranch", newSystemData.m_strSmcBranch);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcPlatform != oldSystemData.m_strSmcPlatform)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcPlatform", newSystemData.m_strSmcPlatform);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcBatteryCount != oldSystemData.m_strSmcBatteryCount)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcBatteryCount", newSystemData.m_strSmcBatteryCount);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcCpuTempC != oldSystemData.m_strSmcCpuTempC)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcCpuTempC", newSystemData.m_strSmcCpuTempC);
+            fSuccess = m_machine.isOk();
+        }
+        if (fSuccess && isMachineOffline() && newSystemData.m_strSmcDeviceKey != oldSystemData.m_strSmcDeviceKey)
+        {
+            m_machine.SetExtraData("VBoxInternal2/SmcDeviceKey", newSystemData.m_strSmcDeviceKey);
             fSuccess = m_machine.isOk();
         }
         /* Save whether UTC is enabled: */

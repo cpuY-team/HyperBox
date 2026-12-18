@@ -18,7 +18,7 @@
 | 8 | [Low-End PC Performance Optimization](#8-low-end-pc-performance-optimization-opti-perf-pour-pc-pas-puissant) | All Hosts | Phase 2 — Performance & UX | `[ ]` Planned |
 | 9 | [Expanded VirtIO Support](#9-expanded-virtio-support-ajout-support-virtio) | All Hosts / Guests | Phase 2 — Virtual Devices | `[ ]` Planned |
 | 10 | [Better Guest-Side GPU Support](#10-better-guest-side-gpu-support-meilleur-support-gpu-guest-side) | All Hosts / Guests | Phase 2 — Graphics | `[ ]` Planned |
-| 11 | [Better macOS Guest & Host Support](#11-better-macos-guest--host-support-meilleur-support-macos-guesthost) | macOS Host & Guest | Phase 2 — Platform | `[ ]` Planned |
+| 11 | [Better macOS Guest & Host Support](#11-better-macos-guest--host-support-meilleur-support-macos-guesthost) | macOS Host & Guest | Phase 2 — Platform | `[~]` In Progress |
 | 12 | [Hardware Passthrough (**Linux Host Only**)](#12-hardware-passthrough-linux-host-only--pour-linux-seulement) | **Linux Host Only** | Phase 2 — Platform | `[ ]` Planned |
 | 13 | [ARM Support (Windows, Linux, macOS)](#13-arm-support-windows-linux-macos) | Win / Linux / macOS | Phase 3 — Architectures | `[ ]` Planned |
 | 14 | [TCG Software Virtualization (`virt TCG`)](#14-tcg-software-virtualization-virt-tcg) | All Hosts | Phase 3 — Architectures | `[ ]` Planned |
@@ -191,7 +191,9 @@
   - `src/VBox/VMM/VMMR3/target-armv8/NEMR3Native-darwin-armv8.cpp`
   - `src/VBox/Devices/Graphics/DevVGA-SVGA3d-cocoa.m`
 - **Milestones**:
-  - [ ] Modernize Apple SMC / CPUID / NVMe / EFI presets for recent macOS guest versions.
+  - [x] Add native modern macOS guest templates (**macOS 10.14 Mojave through macOS 15 Sequoia**) with USB 3.0 (xHCI), EFI, ICH9, VMSVGA, 1920x1080 default EFI GOP, and modern RAM/vCPU/VRAM/disk defaults.
+  - [x] Auto-select macOS-compatible Intel Skylake CPU profile (`Intel Core i7-6700K`) on AMD Ryzen hosts, synthesize Intel `CPUID 0x15` (24 MHz core crystal clock) and `CPUID 0x16` (processor/bus frequency) for XNU `tsc_init`/`lapic_init`, and apply clean Apple SMBIOS defaults (`iMacPro1,1` / `Mac-7BA5B2D9E42DDD94`) on non-Apple hosts.
+  - [x] Upgrade native GPLv3 USB 3.0 (xHCI): fix `getUSBStandard()` (`0x0300`), add Intel `SunrisePoint` (`8086:A12F`) & `CannonPoint` (`8086:A36D`) chip models (`VBoxInternal2/XhciChipType`), and enable USB 3.0 by default on modern 64-bit Linux & macOS 10.11–15 guests.
   - [ ] Improve macOS Guest Additions (dynamic resolution, clipboard, shared folders, audio, graphics).
   - [ ] Strengthen macOS host support via Hypervisor.framework (x86_64 & Apple Silicon) and Metal-backed 3D rendering.
 

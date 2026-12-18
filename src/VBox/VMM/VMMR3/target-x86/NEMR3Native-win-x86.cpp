@@ -2312,9 +2312,15 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
                                  | RT_BIT_64(WHvX64ExceptionTypeBreakpointTrap)
                                  | RT_BIT_64(WHvX64ExceptionTypeInvalidOpcodeFault);
 
-    /* Intercept #GP to workaround the buggy mesa vmwgfx driver. */
+    /* Intercept #GP to workaround the buggy mesa vmwgfx driver, and also when
+       spoofing a non-AMD (Intel) CPU profile on an AMD/Hygon host so #GP on
+       Intel-specific MSR accesses (such as 64-bit IA32_SYSENTER_EIP in macOS XNU)
+       is emulated cleanly in IEM regardless of the chosen graphics controller. */
     PVMCPU pVCpu = pVM->apCpusR3[0]; /** @todo In theory per vCPU, in practice same for all. */
-    if (pVCpu->nem.s.fTrapXcptGpForLovelyMesaDrv)
+    if (   pVCpu->nem.s.fTrapXcptGpForLovelyMesaDrv
+        || (   (   pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+                || pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_HYGON)
+            && CPUMGetGuestCpuVendor(pVM) != pVM->nem.s.enmCpuVendor))
         Property.ExceptionExitBitmap |= RT_BIT_64(WHvX64ExceptionTypeGeneralProtectionFault);
 
     hrc = WHvSetPartitionProperty(hPartition, WHvPartitionPropertyCodeExceptionExitBitmap, &Property, sizeof(Property));
@@ -2871,8 +2877,25 @@ static int nemHCWinCopyStateToHyperV(PVMCC pVM, PVMCPUCC pVCpu)
     if (fWhat & CPUMCTX_EXTRN_SYSENTER_MSRS)
     {
         ADD_REG64(WHvX64RegisterSysenterCs, pVCpu->cpum.GstCtx.SysEnter.cs);
-        ADD_REG64(WHvX64RegisterSysenterEip, pVCpu->cpum.GstCtx.SysEnter.eip);
-        ADD_REG64(WHvX64RegisterSysenterEsp, pVCpu->cpum.GstCtx.SysEnter.esp);
+        if (   pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+            || pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_HYGON)
+        {
+            /*
+             * AMD-V / Hyper-V SVM only accepts 32-bit SYSENTER_EIP / SYSENTER_ESP
+             * values and fails WHvSetVirtualProcessorRegisters with
+             * ERROR_HV_INVALID_PARAMETER when bits 63:32 are non-zero (for example
+             * macOS XNU writing 64-bit hi64_sysenter). Pass the low 32 bits to WHPX
+             * while keeping the full 64-bit values in CPUM GstCtx for IEM emulation
+             * of long-mode SYSENTER/SYSEXIT.
+             */
+            ADD_REG64(WHvX64RegisterSysenterEip, (uint32_t)pVCpu->cpum.GstCtx.SysEnter.eip);
+            ADD_REG64(WHvX64RegisterSysenterEsp, (uint32_t)pVCpu->cpum.GstCtx.SysEnter.esp);
+        }
+        else
+        {
+            ADD_REG64(WHvX64RegisterSysenterEip, pVCpu->cpum.GstCtx.SysEnter.eip);
+            ADD_REG64(WHvX64RegisterSysenterEsp, pVCpu->cpum.GstCtx.SysEnter.esp);
+        }
     }
     if (fWhat & CPUMCTX_EXTRN_SYSCALL_MSRS)
     {
@@ -3681,8 +3704,24 @@ static int nemHCWinCopyStateFromHyperV(PVMCC pVM, PVMCPUCC pVCpu, uint64_t fWhat
     if (fWhat & CPUMCTX_EXTRN_SYSENTER_MSRS)
     {
         GET_REG64_LOG7(pVCpu->cpum.GstCtx.SysEnter.cs,  WHvX64RegisterSysenterCs,  "MSR SYSENTER.CS");
-        GET_REG64_LOG7(pVCpu->cpum.GstCtx.SysEnter.eip, WHvX64RegisterSysenterEip, "MSR SYSENTER.EIP");
-        GET_REG64_LOG7(pVCpu->cpum.GstCtx.SysEnter.esp, WHvX64RegisterSysenterEsp, "MSR SYSENTER.ESP");
+        if (   pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+            || pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_HYGON)
+        {
+            /* Preserve upper 32 bits of 64-bit SysEnter.eip/esp on AMD hosts unless low 32 bits changed. */
+            Assert(aenmNames[iReg] == WHvX64RegisterSysenterEip);
+            if ((uint32_t)aValues[iReg].Reg64 != (uint32_t)pVCpu->cpum.GstCtx.SysEnter.eip)
+                pVCpu->cpum.GstCtx.SysEnter.eip = aValues[iReg].Reg64;
+            iReg++;
+            Assert(aenmNames[iReg] == WHvX64RegisterSysenterEsp);
+            if ((uint32_t)aValues[iReg].Reg64 != (uint32_t)pVCpu->cpum.GstCtx.SysEnter.esp)
+                pVCpu->cpum.GstCtx.SysEnter.esp = aValues[iReg].Reg64;
+            iReg++;
+        }
+        else
+        {
+            GET_REG64_LOG7(pVCpu->cpum.GstCtx.SysEnter.eip, WHvX64RegisterSysenterEip, "MSR SYSENTER.EIP");
+            GET_REG64_LOG7(pVCpu->cpum.GstCtx.SysEnter.esp, WHvX64RegisterSysenterEsp, "MSR SYSENTER.ESP");
+        }
     }
     if (fWhat & CPUMCTX_EXTRN_SYSCALL_MSRS)
     {
@@ -4766,12 +4805,14 @@ static VBOXSTRICTRC nemR3WinHandleExitMsr(PVMCC pVM, PVMCPUCC pVCpu, WHV_RUN_VP_
  * @param   pbOpcodes           The opcode bytes.
  * @param   f64BitMode          Whether we're in 64-bit mode.
  */
-DECLINLINE(bool) nemHcWinIsInterestingUndefinedOpcode(uint8_t cbOpcodes, uint8_t const *pbOpcodes, bool f64BitMode)
+DECLINLINE(bool) nemHcWinIsInterestingUndefinedOpcode(uint8_t cbOpcodes, uint8_t const *pbOpcodes,
+                                                      bool f64BitMode, bool fEmulateLongModeSysEnterExit)
 {
     /*
-     * Currently only interested in VMCALL and VMMCALL.
+     * Interested in VMCALL and VMMCALL, plus SYSENTER/SYSEXIT when emulating
+     * an Intel guest in long mode on an AMD/Hygon host (where hardware raises #UD).
      */
-    while (cbOpcodes >= 3)
+    while (cbOpcodes >= 2)
     {
         switch (pbOpcodes[0])
         {
@@ -4779,16 +4820,23 @@ DECLINLINE(bool) nemHcWinIsInterestingUndefinedOpcode(uint8_t cbOpcodes, uint8_t
                 switch (pbOpcodes[1])
                 {
                     case 0x01:
-                        switch (pbOpcodes[2])
+                        if (cbOpcodes >= 3)
                         {
-                            case 0xc1: /* 0f 01 c1  VMCALL */
-                                return true;
-                            case 0xd9: /* 0f 01 d9  VMMCALL */
-                                return true;
-                            default:
-                                break;
+                            switch (pbOpcodes[2])
+                            {
+                                case 0xc1: /* 0f 01 c1  VMCALL */
+                                    return true;
+                                case 0xd9: /* 0f 01 d9  VMMCALL */
+                                    return true;
+                                default:
+                                    break;
+                            }
                         }
                         break;
+
+                    case 0x34: /* 0f 34  SYSENTER */
+                    case 0x35: /* 0f 35  SYSEXIT */
+                        return fEmulateLongModeSysEnterExit;
                 }
                 break;
 
@@ -4965,7 +5013,11 @@ static VBOXSTRICTRC nemR3WinHandleExitException(PVMCC pVM, PVMCPUCC pVCpu, WHV_R
             EMHistoryAddExit(pVCpu, EMEXIT_MAKE_FT(EMEXIT_F_KIND_NEM, NEMEXITTYPE_XCPT_UD),
                              pExit->VpContext.Rip + pExit->VpContext.Cs.Base, ASMReadTSC());
             if (nemHcWinIsInterestingUndefinedOpcode(pExit->VpException.InstructionByteCount, pExit->VpException.InstructionBytes,
-                                                     pExit->VpContext.ExecutionState.EferLma && pExit->VpContext.Cs.Long ))
+                                                     pExit->VpContext.ExecutionState.EferLma && pExit->VpContext.Cs.Long,
+                                                     pExit->VpContext.ExecutionState.EferLma
+                                                     && (   pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+                                                         || pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_HYGON)
+                                                     && CPUMGetGuestCpuVendor(pVM) != pVM->nem.s.enmCpuVendor))
             {
                 IEMTlbInvalidateAll(pVCpu);
                 rcStrict = IEMExecOneWithPrefetchedByPC(pVCpu, pExit->VpContext.Rip,

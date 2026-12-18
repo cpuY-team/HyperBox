@@ -39,7 +39,10 @@ class QCheckBox;
 class QComboBox;
 class QGridLayout;
 class QLabel;
+class QLineEdit;
 class QPushButton;
+class QSpinBox;
+class QWidget;
 class UIFilePathSelector;
 
 /** UIEditor sub-class used as motherboard features editor. */
@@ -59,6 +62,8 @@ signals:
     void sigChangedEfiRom();
     /** Notifies listeners about secure boot change. */
     void sigChangedSecureBoot();
+    /** Notifies listeners about Apple SMC spoofing settings change. */
+    void sigChangedSmc();
 
 public:
 
@@ -95,6 +100,41 @@ public:
     /** Returns 'reset to default secure boot keys' feature value. */
     bool isResetSecureBoot() const;
 
+    /** Defines Apple SMC spoofing profile (@a strProfile; empty = Auto, "off" = Disabled). */
+    void setSmcProfile(const QString &strProfile);
+    /** Returns Apple SMC spoofing profile. */
+    QString smcProfile() const;
+
+    /** Defines optional SMC revision override (@a strRevision). */
+    void setSmcRevision(const QString &strRevision);
+    /** Returns optional SMC revision override. */
+    QString smcRevision() const;
+
+    /** Defines optional SMC branch override (@a strBranch). */
+    void setSmcBranch(const QString &strBranch);
+    /** Returns optional SMC branch override. */
+    QString smcBranch() const;
+
+    /** Defines optional SMC platform override (@a strPlatform). */
+    void setSmcPlatform(const QString &strPlatform);
+    /** Returns optional SMC platform override. */
+    QString smcPlatform() const;
+
+    /** Defines optional SMC battery count override (@a strBatteryCount; empty = Auto). */
+    void setSmcBatteryCount(const QString &strBatteryCount);
+    /** Returns optional SMC battery count override. */
+    QString smcBatteryCount() const;
+
+    /** Defines optional SMC CPU temperature override in C (@a strCpuTempC; empty = Auto). */
+    void setSmcCpuTempC(const QString &strCpuTempC);
+    /** Returns optional SMC CPU temperature override in C. */
+    QString smcCpuTempC() const;
+
+    /** Defines optional SMC OSK device key override (@a strDeviceKey). */
+    void setSmcDeviceKey(const QString &strDeviceKey);
+    /** Returns optional SMC OSK device key override. */
+    QString smcDeviceKey() const;
+
     /** Returns minimum layout hint. */
     int minimumLabelHorizontalHint() const;
     /** Defines minimum layout @a iIndent. */
@@ -122,14 +162,25 @@ private slots:
     /** Marks corresponding push button activated. */
     void sltResetSecureBoot();
 
+    /** Handles Apple SMC profile or override changes. */
+    void sltHandleSmcProfileChange();
+    /** Handles Apple SMC custom overrides toggle. */
+    void sltHandleSmcOverridesToggling();
+    /** Handles Apple SMC override value edits. */
+    void sltHandleSmcOverrideValueChange();
+
 private:
 
     /** Prepares all. */
     void prepare();
     /** Populates UEFI firmware combo. */
     void populateEfiFirmwareCombo();
+    /** Populates Apple SMC profile and battery combos. */
+    void populateSmcCombos();
     /** Updates UEFI firmware control states and visibility. */
     void updateEfiFirmwareControls();
+    /** Updates Apple SMC spoofing control states and visibility. */
+    void updateSmcControls();
     /** Rebuilds layout. */
     void rebuildLayout();
 
@@ -145,6 +196,20 @@ private:
         QString  m_strEfiRom;
         /** Holds the 'enable secure boot' feature value. */
         bool     m_fEnableSecureBoot;
+        /** Holds the Apple SMC spoofing profile. */
+        QString  m_strSmcProfile;
+        /** Holds the optional SMC revision override. */
+        QString  m_strSmcRevision;
+        /** Holds the optional SMC branch override. */
+        QString  m_strSmcBranch;
+        /** Holds the optional SMC platform override. */
+        QString  m_strSmcPlatform;
+        /** Holds the optional SMC battery count override. */
+        QString  m_strSmcBatteryCount;
+        /** Holds the optional SMC CPU temperature override (C). */
+        QString  m_strSmcCpuTempC;
+        /** Holds the optional SMC OSK device key override. */
+        QString  m_strSmcDeviceKey;
     /** @} */
 
     /** @name Widgets
@@ -171,6 +236,36 @@ private:
         QCheckBox           *m_pCheckBoxEnableSecureBoot;
         /** Holds the 'secure boot' tool-button instance. */
         QPushButton         *m_pPushButtonResetSecureBoot;
+        /** Holds the Apple SMC profile label instance. */
+        QLabel              *m_pLabelSmcProfile;
+        /** Holds the Apple SMC profile combo-box instance. */
+        QComboBox           *m_pComboSmcProfile;
+        /** Holds the 'custom SMC overrides' check-box instance. */
+        QCheckBox           *m_pCheckBoxSmcCustomOverrides;
+        /** Holds the SMC revision label instance. */
+        QLabel              *m_pLabelSmcRevision;
+        /** Holds the SMC revision line-edit instance. */
+        QLineEdit           *m_pEditSmcRevision;
+        /** Holds the SMC branch/platform label instance. */
+        QLabel              *m_pLabelSmcBranchPlatform;
+        /** Holds the SMC branch/platform container widget. */
+        QWidget             *m_pWidgetSmcBranchPlatform;
+        /** Holds the SMC branch line-edit instance. */
+        QLineEdit           *m_pEditSmcBranch;
+        /** Holds the SMC platform line-edit instance. */
+        QLineEdit           *m_pEditSmcPlatform;
+        /** Holds the SMC battery/temp label instance. */
+        QLabel              *m_pLabelSmcSensors;
+        /** Holds the SMC battery/temp container widget. */
+        QWidget             *m_pWidgetSmcSensors;
+        /** Holds the SMC battery count combo-box instance. */
+        QComboBox           *m_pComboSmcBattery;
+        /** Holds the SMC CPU temperature spin-box instance. */
+        QSpinBox            *m_pSpinSmcCpuTemp;
+        /** Holds the SMC OSK device key label instance. */
+        QLabel              *m_pLabelSmcDeviceKey;
+        /** Holds the SMC OSK device key line-edit instance. */
+        QLineEdit           *m_pEditSmcDeviceKey;
     /** @} */
 };
 

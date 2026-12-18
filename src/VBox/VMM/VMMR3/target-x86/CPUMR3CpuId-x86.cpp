@@ -35,6 +35,7 @@
 #include <VBox/vmm/hm.h>
 #include <VBox/vmm/nem.h>
 #include <VBox/vmm/ssm.h>
+#include <VBox/vmm/tm.h>
 #include "CPUMInternal.h"
 #include <VBox/vmm/vmcc.h>
 #include <VBox/sup.h>
@@ -3498,8 +3499,26 @@ static int cpumR3InitMtrrCap(PVM pVM, bool fMtrrVarCountIsVirt)
     uint8_t const cProfileVarRangeRegs = pMtrrCapRange->uValue & MSR_IA32_MTRR_CAP_VCNT_MASK;
 
     /* Construct guest MTRR support capabilities. */
-    uint8_t const  cGuestVarRangeRegs = fMtrrVarCountIsVirt ? CPUMCTX_MAX_MTRRVAR_COUNT
+    uint8_t        cGuestVarRangeRegs = fMtrrVarCountIsVirt ? CPUMCTX_MAX_MTRRVAR_COUNT
                                                             : RT_MIN(cProfileVarRangeRegs, CPUMCTX_MAX_MTRRVAR_COUNT);
+#ifdef RT_OS_WINDOWS
+    /*
+     * Windows Hyper-V WHPX (NEM) does not allow overriding IA32_MTRR_CAP and executes
+     * variable MTRR MSR accesses natively in hardware (8 variable MTRRs on AMD hosts
+     * and WHPX). If CPUM advertises VCNT > 8 (e.g. virtualized 16, or 10 from an Intel
+     * CPU profile on an AMD host), an IEM/ExitOpt RDMSR(0xFE) returns VCNT > 8 and
+     * UEFI CpuDxe subsequently faults with #GP(0) on RDMSR(0x210) in WHPX and enters
+     * CpuDeadLoop(), freezing multi-vCPU UEFI VMs on reboot.
+     */
+    if (   VM_IS_NEM_ENABLED(pVM)
+        && !fMtrrVarCountIsVirt
+        && cGuestVarRangeRegs > 8)
+    {
+        LogRel(("CPUM: Clamping variable-range MTRRs from %u to 8 for Windows WHPX/NEM compatibility\n",
+                cGuestVarRangeRegs));
+        cGuestVarRangeRegs = 8;
+    }
+#endif
     uint64_t const uGstMtrrCap        = cGuestVarRangeRegs
                                       | MSR_IA32_MTRR_CAP_FIX
                                       | MSR_IA32_MTRR_CAP_WC;
@@ -3820,8 +3839,15 @@ int cpumR3InitCpuIdAndMsrs(PVM pVM, PCSUPHWVIRTMSRS pHostMsrs)
                          * guests have problems with a virtualized number of variable-range MTRRs, it is
                          * recommended to keep this enabled so that there are sufficient MTRRs to fully
                          * describe all regions of the guest RAM. */
+                        bool const fMtrrVarCountIsVirtDefault =
+#ifdef RT_OS_WINDOWS
+                            !VM_IS_NEM_ENABLED(pVM);
+#else
+                            true;
+#endif
                         bool fMtrrVarCountIsVirt;
-                        rc = CFGMR3QueryBoolDef(pCpumCfg, "MtrrVarCountIsVirtual", &fMtrrVarCountIsVirt, true);
+                        rc = CFGMR3QueryBoolDef(pCpumCfg, "MtrrVarCountIsVirtual", &fMtrrVarCountIsVirt,
+                                                fMtrrVarCountIsVirtDefault);
                         AssertRCReturn(rc, rc);
 
                         rc = cpumR3InitMtrrCap(pVM, fMtrrVarCountIsVirt);
@@ -4427,6 +4453,54 @@ void cpumR3CpuIdRing3InitDone(PVM pVM)
         if (   !(pStdLeaf->uEdx & X86_CPUID_FEATURE_EDX_PAE)
             && (pExtLeaf->uEdx & X86_CPUID_EXT_FEATURE_EDX_NX))
             pExtLeaf->uEdx &= ~X86_CPUID_EXT_FEATURE_EDX_NX;
+    }
+
+    /*
+     * Synthesize Intel CPUID 0x15 (TSC / Core Crystal Clock) and 0x16
+     * (Processor Base/Max/Bus Frequency) after TM has finalized TSC frequency.
+     * Required by modern macOS (10.14-15) XNU tsc_init / lapic_init on Skylake+
+     * profiles and AMD hosts.
+     */
+    bool fSynthTscFreq = false;
+    PCFGMNODE pCpumCfg = CFGMR3GetChild(CFGMR3GetRoot(pVM), "CPUM");
+    if (pCpumCfg)
+        CFGMR3QueryBoolDef(pCpumCfg, "SynthesizeTscFreqLeaves", &fSynthTscFreq, false);
+    if (   fSynthTscFreq
+        && pVM->cpum.s.GuestFeatures.enmCpuVendor == CPUMCPUVENDOR_INTEL)
+    {
+        uint64_t u64TscHz = TMCpuTicksPerSecond(pVM);
+        if (u64TscHz < _1M * UINT64_C(100))
+            u64TscHz = UINT64_C(3000000000);
+        uint32_t const u32CrystalHz = UINT32_C(24000000); /* Standard Intel Skylake+ 24 MHz crystal */
+        uint32_t const u32Denom     = 2;
+        uint64_t u64Numer           = (u64TscHz * u32Denom + (u32CrystalHz / 2)) / u32CrystalHz;
+        uint32_t const u32Numer     = (uint32_t)RT_CLAMP(u64Numer, UINT64_C(16), UINT64_C(2000));
+        uint64_t u64BaseMhz         = (u64TscHz + UINT64_C(500000)) / UINT64_C(1000000);
+        uint32_t const u32BaseMhz   = (uint32_t)RT_CLAMP(u64BaseMhz, UINT64_C(800), UINT64_C(6500));
+
+        CPUMCPUIDLEAF Leaf15;
+        RT_ZERO(Leaf15);
+        Leaf15.uLeaf = UINT32_C(0x00000015);
+        Leaf15.uEax  = u32Denom;
+        Leaf15.uEbx  = u32Numer;
+        Leaf15.uEcx  = u32CrystalHz;
+        Leaf15.uEdx  = 0;
+
+        CPUMCPUIDLEAF Leaf16;
+        RT_ZERO(Leaf16);
+        Leaf16.uLeaf = UINT32_C(0x00000016);
+        Leaf16.uEax  = u32BaseMhz;
+        Leaf16.uEbx  = u32BaseMhz;
+        Leaf16.uEcx  = 100; /* 100 MHz reference bus frequency */
+        Leaf16.uEdx  = 0;
+
+        int const rc15 = CPUMR3CpuIdInsert(pVM, &Leaf15);
+        int const rc16 = CPUMR3CpuIdInsert(pVM, &Leaf16);
+        PCPUMCPUIDLEAF pLeaf0 = cpumCpuIdGetLeaf(pVM, UINT32_C(0x00000000));
+        if (pLeaf0 && pLeaf0->uEax < UINT32_C(0x00000016))
+            pLeaf0->uEax = UINT32_C(0x00000016);
+        LogRel(("CPUM: Synthesized Intel CPUID 0x15 (EAX=%u EBX=%u ECX=%u rc=%Rrc) & 0x16 (Base=%uMHz Bus=100MHz rc=%Rrc) for TSC=%RU64 Hz\n",
+                u32Denom, u32Numer, u32CrystalHz, rc15, u32BaseMhz, rc16, u64TscHz));
     }
 }
 

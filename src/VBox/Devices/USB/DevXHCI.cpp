@@ -7997,26 +7997,35 @@ static DECLCALLBACK(int) xhciR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
 
     /*
      * The default model is Panther Point (8086:1E31), Intel's first and most widely
-     * supported xHCI implementation. For debugging, the Lynx Point (8086:8C31) model
-     * can be selected. These two models work with the 7 Series and 8 Series Intel xHCI
-     * drivers for Windows 7, respectively. There is no functional difference.
-     * For Windows XP support, it's also possible to present a Renesas uPD720201 xHC;
-     * this is an evolution of the original NEC xHCI chip.
+     * supported xHCI implementation. For debugging or OS-specific compatibility,
+     * Lynx Point (8086:8C31), Sunrise Point (8086:A12F), Cannon Point (8086:A36D),
+     * or Renesas uPD720201 (1912:0014) can be selected.
      */
-    bool fChipLynxPoint = false;
-    bool fChipRenesas   = false;
+    uint16_t u16VendorId = 0x8086;
+    uint16_t u16DeviceId = 0x1E31; /* Panther Point / 7 Series */
+    bool fChipRenesas    = false;
     if (!strcmp(szChipType, "PantherPoint"))
-        fChipLynxPoint = false;
+        u16DeviceId = 0x1E31;
     else if (!strcmp(szChipType, "LynxPoint"))
-        fChipLynxPoint = true;
+        u16DeviceId = 0x8C31; /* Lynx Point / 8 Series */
+    else if (!strcmp(szChipType, "SunrisePoint"))
+        u16DeviceId = 0xA12F; /* Sunrise Point / 100-200 Series */
+    else if (!strcmp(szChipType, "CannonPoint"))
+        u16DeviceId = 0xA36D; /* Cannon Point / 300 Series */
     else if (!strcmp(szChipType, "uPD720201"))
+    {
         fChipRenesas = true;
+        u16VendorId  = 0x1912;
+        u16DeviceId  = 0x0014;
+    }
     else
         return PDMDevHlpVMSetError(pDevIns, VERR_PDM_DEVINS_UNKNOWN_CFG_VALUES, RT_SRC_POS,
                                    N_("xHCI configuration error: The \"ChipType\" value \"%s\" is unsupported"), szChipType);
 
-    LogFunc(("cUsb2Ports=%u cUsb3Ports=%u szChipType=%s (%d,%d) fR0Enabled=%d fRCEnabled=%d\n", cUsb2Ports, cUsb3Ports,
-             szChipType, fChipLynxPoint, fChipRenesas, pDevIns->fR0Enabled, pDevIns->fRCEnabled));
+    LogRel(("xHCI: Using chip model '%s' (PCI %04X:%04X) with %u USB2 + %u USB3 ports\n",
+            szChipType, u16VendorId, u16DeviceId, cUsb2Ports, cUsb3Ports));
+    LogFunc(("cUsb2Ports=%u cUsb3Ports=%u szChipType=%s fR0Enabled=%d fRCEnabled=%d\n", cUsb2Ports, cUsb3Ports,
+             szChipType, pDevIns->fR0Enabled, pDevIns->fRCEnabled));
 
     /* Set up interrupter locks. */
     for (unsigned i = 0; i < RT_ELEMENTS(pThis->aInterrupters); ++i)
@@ -8038,18 +8047,15 @@ static DECLCALLBACK(int) xhciR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFG
     if (fChipRenesas)
     {
         pThis->erst_addr_mask = NEC_ERST_ADDR_MASK;
-        PCIDevSetVendorId(pPciDev,      0x1912);
-        PCIDevSetDeviceId(pPciDev,      0x0014);
+        PCIDevSetVendorId(pPciDev,      u16VendorId);
+        PCIDevSetDeviceId(pPciDev,      u16DeviceId);
         PCIDevSetByte(pPciDev, VBOX_PCI_REVISION_ID, 0x02);
     }
     else
     {
         pThis->erst_addr_mask = XHCI_ERST_ADDR_MASK;
-        PCIDevSetVendorId(pPciDev,      0x8086);
-        if (fChipLynxPoint)
-            PCIDevSetDeviceId(pPciDev,  0x8C31); /* Lynx Point / 8 Series */
-        else
-            PCIDevSetDeviceId(pPciDev,  0x1E31); /* Panther Point / 7 Series */
+        PCIDevSetVendorId(pPciDev,      u16VendorId);
+        PCIDevSetDeviceId(pPciDev,      u16DeviceId);
     }
 
     PCIDevSetClassProg(pPciDev,         0x30);   /* xHCI */
