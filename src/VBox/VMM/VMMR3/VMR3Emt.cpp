@@ -49,6 +49,11 @@
 #include <iprt/string.h>
 #include <iprt/thread.h>
 #include <iprt/time.h>
+#ifdef RT_OS_WINDOWS
+# include <iprt/win/windows.h>
+#elif defined(RT_OS_LINUX)
+# include <iprt/cpuset.h>
+#endif
 
 
 /*********************************************************************************************************************************
@@ -249,6 +254,25 @@ int vmR3EmulationThreadWithId(RTTHREAD hThreadSelf, PUVMCPU pUVCpu, VMCPUID idCp
                 if (   pVM->enmVMState == VMSTATE_RUNNING
                     && VMCPUSTATE_IS_STARTED(VMCPU_GET_STATE(pVCpu)))
                 {
+                    if (   !pUVCpu->vm.s.fAppliedAmdCcdAffinity
+                        && pUVCpu->vm.s.fAmdCcdAffinityActive)
+                    {
+                        pUVCpu->vm.s.fAppliedAmdCcdAffinity = true;
+#ifdef RT_OS_WINDOWS
+                        GROUP_AFFINITY GroupAff;
+                        RT_ZERO(GroupAff);
+                        GroupAff.Mask  = (KAFFINITY)pUVCpu->vm.s.uAmdCcdAffinityMask;
+                        GroupAff.Group = pUVCpu->vm.s.uAmdCcdAffinityGroup;
+                        SetThreadGroupAffinity(GetCurrentThread(), &GroupAff, NULL);
+#elif defined(RT_OS_LINUX)
+                        RTCPUSET CpuSet;
+                        RTCpuSetEmpty(&CpuSet);
+                        for (uint32_t iBit = 0; iBit < 64; iBit++)
+                            if (pUVCpu->vm.s.uAmdCcdAffinityMask & RT_BIT_64(iBit))
+                                RTCpuSetAddByIndex(&CpuSet, (int)iBit);
+                        RTThreadSetAffinity(&CpuSet);
+#endif
+                    }
                     rc = EMR3ExecuteVM(pVM, pVCpu);
                     Log(("vmR3EmulationThread: EMR3ExecuteVM() -> rc=%Rrc, enmVMState=%d\n", rc, pVM->enmVMState));
                 }

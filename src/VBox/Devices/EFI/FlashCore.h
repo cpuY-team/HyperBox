@@ -57,6 +57,8 @@ RT_C_DECLS_BEGIN
 *********************************************************************************************************************************/
 /** The current version of the saved state. */
 #define FLASH_SAVED_STATE_VERSION           1
+/** CUI command for array-read mode (direct read-only memory backed). */
+#define FLASH_CMD_ARRAY_READ                0xFF
 
 #if 0
 /** Enables the ring-0/raw-mode read cache optimization, giving the size in
@@ -84,6 +86,8 @@ typedef struct FLASHCORE
      * @{ */
     /** When set, indicates the state was saved. */
     bool                    fStateSaved;
+    /** When set, pbFlash is owned externally (e.g. MMIO2 backing) and must not be heap-freed. */
+    bool                    fExternalBacking;
     /** Manufacturer (high byte) and device (low byte) ID. */
     uint16_t                u16FlashId;
     /** The configured block size of the device. */
@@ -120,8 +124,15 @@ typedef FLASHCORE *PFLASHCORE;
 DECLHIDDEN(VBOXSTRICTRC) flashWrite(PFLASHCORE pThis, uint32_t off, const void *pv, size_t cb);
 DECLHIDDEN(VBOXSTRICTRC) flashRead(PFLASHCORE pThis, uint32_t off, void *pv, size_t cb);
 
+DECLINLINE(bool) flashIsInReadArrayMode(const FLASHCORE *pThis)
+{
+    return pThis->bCmd == FLASH_CMD_ARRAY_READ && pThis->cBusCycle == 0;
+}
+
 # ifdef IN_RING3
 DECLHIDDEN(int) flashR3Init(PFLASHCORE pThis, PPDMDEVINS pDevIns, uint16_t idFlashDev, uint32_t cbFlash, uint16_t cbBlock);
+DECLHIDDEN(int) flashR3InitWithBacking(PFLASHCORE pThis, PPDMDEVINS pDevIns, uint16_t idFlashDev, uint32_t cbFlash,
+                                       uint16_t cbBlock, uint8_t *pbFlash);
 DECLHIDDEN(void) flashR3Destruct(PFLASHCORE pThis, PPDMDEVINS pDevIns);
 DECLHIDDEN(int) flashR3LoadFromFile(PFLASHCORE pThis, PPDMDEVINS pDevIns, const char *pszFilename);
 DECLHIDDEN(int) flashR3LoadFromBuf(PFLASHCORE pThis, void const *pvBuf, size_t cbBuf);

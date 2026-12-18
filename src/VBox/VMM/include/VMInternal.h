@@ -340,6 +340,14 @@ typedef struct VMINTUSERPERVM
     char                           *pszName;
     /** The VM UUID. (Set after the config constructure has been called.) */
     RTUUID                          Uuid;
+
+    /** AMD Ryzen secondary CCD affinity mask for offloading PDM device/I/O worker threads. */
+    uint64_t                        uAmdIoCcdAffinityMask;
+    /** Windows processor group index for uAmdIoCcdAffinityMask. */
+    uint16_t                        uAmdIoCcdAffinityGroup;
+    /** True when offloading PDM device/I/O threads to the secondary CCD is active. */
+    bool                            fAmdIoCcdAffinityActive;
+    uint8_t                         abAmdCcdPad[5];
 } VMINTUSERPERVM;
 # ifdef VBOX_WITH_STATISTICS
 AssertCompileMemberAlignment(VMINTUSERPERVM, StatReqAllocNew, 8);
@@ -467,6 +475,16 @@ typedef struct VMINTUSERPERVMCPU
     STAMPROFILE                     StatHaltTimers;
     STAMPROFILE                     StatHaltPoll;
     /** @} */
+
+    /** Per-vCPU AMD Ryzen CCD affinity mask (supports single-CCD and split-CCD pinning). */
+    uint64_t                        uAmdCcdAffinityMask;
+    /** Windows processor group index for uAmdCcdAffinityMask. */
+    uint16_t                        uAmdCcdAffinityGroup;
+    /** True when this EMT should be pinned to uAmdCcdAffinityMask. */
+    bool                            fAmdCcdAffinityActive;
+    /** Set once uAmdCcdAffinityMask has been applied on this EMT thread. */
+    bool                            fAppliedAmdCcdAffinity;
+    uint8_t                         abAmdCcdCpuPad[4];
 } VMINTUSERPERVMCPU;
 AssertCompileMemberAlignment(VMINTUSERPERVMCPU, u64HaltsStartTS, 8);
 AssertCompileMemberAlignment(VMINTUSERPERVMCPU, Halt.Method12.cNSBlockedTooLongAvg, 8);
@@ -486,6 +504,7 @@ DECLCALLBACK(void)  vmR3SetErrorUV(PUVM pUVM, int rc, RT_SRC_POS_DECL, const cha
 void                vmSetErrorCopy(PVM pVM, int rc, RT_SRC_POS_DECL, const char *pszFormat, va_list args);
 DECLCALLBACK(int)   vmR3SetRuntimeError(PVM pVM, uint32_t fFlags, const char *pszErrorId, char *pszMessage);
 DECLCALLBACK(int)   vmR3SetRuntimeErrorV(PVM pVM, uint32_t fFlags, const char *pszErrorId, const char *pszFormat, va_list *pVa);
+DECLHIDDEN(void)    vmR3ApplyIoThreadAffinity(PVM pVM);
 void                vmSetRuntimeErrorCopy(PVM pVM, uint32_t fFlags, const char *pszErrorId, const char *pszFormat, va_list va);
 void                vmR3SetTerminated(PVM pVM);
 

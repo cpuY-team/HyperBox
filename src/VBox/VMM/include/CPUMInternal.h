@@ -721,6 +721,9 @@ int                 cpumR3InitCpuIdAndMsrs(PVM pVM, PCSUPHWVIRTMSRS pHostMsrs);
 DECLHIDDEN(void)    cpumR3InitVmxGuestFeaturesAndMsrs(PVM pVM, PCFGMNODE pCpumCfg, PCSUPHWVIRTMSRS pHostMsrs,
                                                       PVMXMSRS pGuestVmxMsrs);
 void                cpumR3CpuIdRing3InitDone(PVM pVM);
+#ifdef VBOX_VMM_TARGET_X86
+DECLHIDDEN(void)    cpumR3SetAmdL3CacheSharing(PVM pVM, uint32_t cCpusPerL3);
+#endif
 #  endif
 void                cpumR3SaveCpuId(PVM pVM, PSSMHANDLE pSSM);
 #  ifdef VBOX_VMM_TARGET_X86

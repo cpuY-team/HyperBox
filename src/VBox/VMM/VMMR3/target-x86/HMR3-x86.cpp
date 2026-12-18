@@ -866,6 +866,58 @@ static int hmR3InitFinalizeR3(PVM pVM)
     else if (   g_CpumHostFeatures.s.enmMicroarch <  kCpumMicroarch_Intel_Core7_Nehalem
              || g_CpumHostFeatures.s.enmMicroarch >= kCpumMicroarch_Intel_Core7_End)
         pVM->hm.s.fMdsClearOnSched = pVM->hm.s.fMdsClearOnVmEntry = false;
+
+    /*
+     * AMD Zen 2 / Zen 3 / Zen 4 / Zen 5 / Zen 6 (Ryzen 3000-9000+) stability & SMP tuning.
+     */
+    if (   g_CpumHostFeatures.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+        && g_CpumHostFeatures.s.enmMicroarch >= kCpumMicroarch_AMD_Zen_First
+        && g_CpumHostFeatures.s.enmMicroarch <  kCpumMicroarch_AMD_Zen_End)
+    {
+        PCFGMNODE pCfgHm = CFGMR3GetChild(CFGMR3GetRoot(pVM), "HM");
+
+        /*
+         * AMD Zen 4 (Ryzen 7000/8000), Zen 5 (Ryzen 9000 / AI 300), and Zen 6
+         * (Family 1Bh) client CPUs suffer from broken virtualized VMSAVE/VMLOAD
+         * (VLS) causing host hangs or instant hard reboots. Disable it by default
+         * on Zen 4/5/6 unless explicitly forced via /HM/SvmVirtVmsaveVmload.
+         */
+        if (g_CpumHostFeatures.s.enmMicroarch >= kCpumMicroarch_AMD_Zen4_Ryzen)
+        {
+            bool fCfgIgnored = false;
+            if (   !pCfgHm
+                || CFGMR3QueryBool(pCfgHm, "SvmVirtVmsaveVmload", &fCfgIgnored) == VERR_CFGM_VALUE_NOT_FOUND)
+            {
+                pVM->hm.s.svm.fVirtVmsaveVmload = false;
+                LogRel(("HM: Disabling SvmVirtVmsaveVmload by default on AMD %s to avoid Zen 4/5/6 VLS instability (override via /HM/SvmVirtVmsaveVmload)\n",
+                        CPUMMicroarchName(g_CpumHostFeatures.s.enmMicroarch)));
+            }
+        }
+
+        /*
+         * Enable SVM pause filtering by default on multi-vCPU VMs running on
+         * AMD Zen 2/3/4/5 hosts to mitigate cross-CCX/CCD spinlock contention.
+         * Ring-0 still gates on hardware CPUID support for PauseFilter/Threshold.
+         */
+        if (   pVM->cCpus > 1
+            && g_CpumHostFeatures.s.enmMicroarch >= kCpumMicroarch_AMD_Zen2_Ryzen)
+        {
+            uint16_t u16Ignored = 0;
+            bool const fNoFilterCfg = !pCfgHm
+                                   || CFGMR3QueryU16(pCfgHm, "SvmPauseFilter", &u16Ignored) == VERR_CFGM_VALUE_NOT_FOUND;
+            bool const fNoThreshCfg = !pCfgHm
+                                   || CFGMR3QueryU16(pCfgHm, "SvmPauseFilterThreshold", &u16Ignored) == VERR_CFGM_VALUE_NOT_FOUND;
+            if (fNoFilterCfg && pVM->hm.s.svm.cPauseFilter == 0)
+            {
+                pVM->hm.s.svm.cPauseFilter = 3000;
+                if (fNoThreshCfg && pVM->hm.s.svm.cPauseFilterThresholdTicks == 0)
+                    pVM->hm.s.svm.cPauseFilterThresholdTicks = 128;
+                LogRel(("HM: Enabling AMD Zen SMP pause filtering by default on %s (SvmPauseFilter=%u, SvmPauseFilterThreshold=%u)\n",
+                        CPUMMicroarchName(g_CpumHostFeatures.s.enmMicroarch),
+                        pVM->hm.s.svm.cPauseFilter, pVM->hm.s.svm.cPauseFilterThresholdTicks));
+            }
+        }
+    }
 #endif
 
     /*

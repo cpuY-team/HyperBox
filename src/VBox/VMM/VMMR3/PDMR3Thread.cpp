@@ -31,6 +31,7 @@
 *********************************************************************************************************************************/
 /// @todo \#define LOG_GROUP LOG_GROUP_PDM_THREAD
 #include "PDMInternal.h"
+#include "VMInternal.h"
 #include <VBox/vmm/pdm.h>
 #include <VBox/vmm/mm.h>
 #include <VBox/vmm/vm.h>
@@ -713,6 +714,8 @@ VMMR3DECL(int) PDMR3ThreadIAmRunning(PPDMTHREAD pThread)
     int rc = VERR_WRONG_ORDER;
     if (pdmR3AtomicCmpXchgState(pThread, PDMTHREADSTATE_RUNNING, PDMTHREADSTATE_RESUMING))
     {
+        /* Offload PDM device/I/O/VMSVGA worker threads to secondary AMD CCD when configured. */
+        vmR3ApplyIoThreadAffinity(pThread->Internal.s.pVM);
         rc = RTThreadUserSignal(pThread->Thread);
         if (RT_SUCCESS(rc))
             return rc;

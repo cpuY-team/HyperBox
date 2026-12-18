@@ -80,8 +80,10 @@ typedef struct DEVEFI
     FLASHCORE               Flash;
     /** The 8 I/O ports at 0xEF10 (EFI_PORT_BASE). */
     IOMIOPORTHANDLE         hIoPorts;
-    /** The flash MMIO handle. */
+    /** The flash MMIO handle (fallback when MMIO2 direct read-only backing isn't used). */
     IOMMMIOHANDLE           hMmioFlash;
+    /** The flash MMIO2 backing handle for zero-exit direct reads in array-read mode. */
+    PGMMMIO2HANDLE          hMmio2Flash;
 } DEVEFI;
 /** Pointer to the shared EFI state. */
 typedef DEVEFI *PDEVEFI;
@@ -199,6 +201,17 @@ typedef struct DEVEFIR3
 
     /** Filename of the file containing the NVRAM store. */
     char                    *pszNvramFile;
+
+    /** MMIO2 backing pointer for zero-exit direct flash reads in Read-Array mode. */
+    uint8_t                 *pbFlashMmio2;
+    /** PGM physical handler type trapping writes while allowing direct hardware reads. */
+    PGMPHYSHANDLERTYPE      hFlashWriteHandlerType;
+    /** PGM physical handler type trapping both reads and writes in CFI command mode. */
+    PGMPHYSHANDLERTYPE      hFlashAllHandlerType;
+    /** Whether a PGM physical handler is currently registered on GCPhysNvram. */
+    bool                    fFlashHandlerRegistered;
+    /** True when hFlashWriteHandlerType (direct read-only) is active; false for command mode. */
+    bool                    fFlashReadArrayMapped;
 
     /**
      * NVRAM port - LUN\#0.
@@ -887,6 +900,74 @@ static DECLCALLBACK(VBOXSTRICTRC) efiR3NvMmioRead(PPDMDEVINS pDevIns, void *pvUs
 
 #ifdef IN_RING3
 
+/**
+ * Synchronizes the EFI flash guest physical mapping with the flash CUI state:
+ * - In Read-Array mode (FLASH_CMD_ARRAY_READ, cBusCycle==0), registers a
+ *   PGMPHYSHANDLERKIND_WRITE handler over the MMIO2 backing so guest reads
+ *   execute directly in hardware with zero VM-exits while writes trap.
+ * - In CFI command/status/ID modes, switches to PGMPHYSHANDLERKIND_ALL so reads
+ *   and writes both route through FlashCore.
+ */
+static void efiR3FlashSyncMapping(PPDMDEVINS pDevIns)
+{
+    PDEVEFI   pThis   = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
+    PDEVEFIR3 pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PDEVEFIR3);
+    if (!pThisCC->pbFlashMmio2)
+        return;
+
+    bool const fWantReadArray = flashIsInReadArrayMode(&pThis->Flash);
+    if (pThisCC->fFlashHandlerRegistered && pThisCC->fFlashReadArrayMapped == fWantReadArray)
+        return;
+
+    if (pThisCC->fFlashHandlerRegistered)
+    {
+        int rc = PDMDevHlpPGMHandlerPhysicalDeregister(pDevIns, pThisCC->GCPhysNvram);
+        AssertLogRelRC(rc);
+        pThisCC->fFlashHandlerRegistered = false;
+    }
+
+    PGMPHYSHANDLERTYPE const hType = fWantReadArray ? pThisCC->hFlashWriteHandlerType : pThisCC->hFlashAllHandlerType;
+    int rc = PDMDevHlpPGMHandlerPhysicalRegister(pDevIns, pThisCC->GCPhysNvram,
+                                                 pThisCC->GCPhysNvram + pThisCC->cbNvram - 1,
+                                                 hType,
+                                                 fWantReadArray ? "EFI Flash Read-Array" : "EFI Flash Command Mode");
+    AssertLogRelRC(rc);
+    if (RT_SUCCESS(rc))
+    {
+        pThisCC->fFlashHandlerRegistered = true;
+        pThisCC->fFlashReadArrayMapped   = fWantReadArray;
+    }
+}
+
+
+/**
+ * @callback_method_impl{FNPGMPHYSHANDLER, EFI NVRAM flash direct-backed access handler.}
+ */
+static DECLCALLBACK(VBOXSTRICTRC)
+efiR3FlashPhysHandler(PVM pVM, PVMCPU pVCpu, RTGCPHYS GCPhys, void *pvPhys, void *pvBuf, size_t cbBuf,
+                      PGMACCESSTYPE enmAccessType, PGMACCESSORIGIN fOrigin, uint64_t uUser)
+{
+    RT_NOREF(pVM, pVCpu, pvPhys, fOrigin);
+    PPDMDEVINS pDevIns = (PPDMDEVINS)(uintptr_t)uUser;
+    AssertPtrReturn(pDevIns, VERR_INTERNAL_ERROR_2);
+
+    PDEVEFI   pThis   = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
+    PDEVEFIR3 pThisCC = PDMDEVINS_2_DATA_CC(pDevIns, PDEVEFIR3);
+
+    AssertReturn(GCPhys >= pThisCC->GCPhysNvram && GCPhys < pThisCC->GCPhysNvram + pThisCC->cbNvram,
+                 VERR_INTERNAL_ERROR_3);
+    uint32_t const off = (uint32_t)(GCPhys - pThisCC->GCPhysNvram);
+
+    if (enmAccessType == PGMACCESSTYPE_WRITE)
+    {
+        VBOXSTRICTRC rcStrict = flashWrite(&pThis->Flash, off, pvBuf, cbBuf);
+        efiR3FlashSyncMapping(pDevIns);
+        return rcStrict;
+    }
+
+    return flashRead(&pThis->Flash, off, pvBuf, cbBuf);
+}
+
 static DECLCALLBACK(int) efiSaveExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM)
 {
     PDEVEFI pThis = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
@@ -914,7 +995,11 @@ static DECLCALLBACK(int) efiLoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uint32
 
     int rc;
     if (uVersion > EFI_SSM_VERSION_PRE_PROPER_NVRAM)
+    {
         rc = flashR3LoadExec(&pThis->Flash, pDevIns, pSSM);
+        if (RT_SUCCESS(rc))
+            efiR3FlashSyncMapping(pDevIns);
+    }
     else
     {
         /*
@@ -1058,6 +1143,7 @@ static DECLCALLBACK(void) efiReset(PPDMDEVINS pDevIns)
     pThisCC->szPanicMsg[0] = '\0';
 
     flashR3Reset(&pThis->Flash);
+    efiR3FlashSyncMapping(pDevIns);
 
 #ifdef DEVEFI_WITH_VBOXDBG_SCRIPT
     /*
@@ -1218,13 +1304,34 @@ static int efiParseFirmware(PPDMDEVINS pDevIns, PDEVEFI pThis, PDEVEFIR3 pThisCC
                           ("Expected EFI_SYSTEM_NV_DATA_FV_GUID as an identifier"),
                           VERR_INVALID_MAGIC);
 
-    /* Found NVRAM storage, configure flash device. */
-    pThisCC->offEfiRom   = pFwVolHdr->cbFv;
-    pThisCC->cbNvram     = pFwVolHdr->cbFv;
-    pThisCC->GCPhysNvram = UINT32_C(0xfffff000) - pThisCC->cbEfiRom + GUEST_PAGE_SIZE;
-    pThisCC->cbEfiRom   -= pThisCC->cbNvram;
+    /* Found NVRAM storage, configure flash device.
+     * Prefer page-aligned MMIO2 backing so Read-Array mode runs with zero VM-exits
+     * (critical on WHPX/Hyper-V where OVMF FaultTolerantWriteDxe scans all 528 KB). */
+    pThis->hMmioFlash        = NIL_IOMMMIOHANDLE;
+    pThis->hMmio2Flash       = NIL_PGMMMIO2HANDLE;
+    pThisCC->pbFlashMmio2    = NULL;
+    pThisCC->offEfiRom       = pFwVolHdr->cbFv;
+    pThisCC->cbNvram         = pFwVolHdr->cbFv;
+    pThisCC->GCPhysNvram     = UINT32_C(0xfffff000) - pThisCC->cbEfiRom + GUEST_PAGE_SIZE;
+    pThisCC->cbEfiRom       -= pThisCC->cbNvram;
 
-    int rc = flashR3Init(&pThis->Flash, pThisCC->pDevIns, 0xA289 /*Intel*/, pThisCC->cbNvram, pBlockMap->cbBlock);
+    int rc = VERR_NOT_SUPPORTED;
+    if (!(pThisCC->cbNvram & GUEST_PAGE_OFFSET_MASK))
+    {
+        void *pvFlashMmio2 = NULL;
+        rc = PDMDevHlpMmio2Create(pDevIns, NULL /*pPciDev*/, 0 /*iPciRegion*/, pThisCC->cbNvram, 0 /*fFlags*/,
+                                  "EFI Flash Memory", &pvFlashMmio2, &pThis->hMmio2Flash);
+        if (RT_SUCCESS(rc))
+        {
+            pThisCC->pbFlashMmio2 = (uint8_t *)pvFlashMmio2;
+            rc = flashR3InitWithBacking(&pThis->Flash, pThisCC->pDevIns, 0xA289 /*Intel*/,
+                                        pThisCC->cbNvram, pBlockMap->cbBlock, pThisCC->pbFlashMmio2);
+        }
+        else
+            pThis->hMmio2Flash = NIL_PGMMMIO2HANDLE;
+    }
+    if (!pThisCC->pbFlashMmio2)
+        rc = flashR3Init(&pThis->Flash, pThisCC->pDevIns, 0xA289 /*Intel*/, pThisCC->cbNvram, pBlockMap->cbBlock);
     if (RT_FAILURE(rc))
         return rc;
 
@@ -1435,16 +1542,34 @@ static int efiLoadRom(PPDMDEVINS pDevIns, PDEVEFI pThis, PDEVEFIR3 pThisCC, PCFG
 #endif
 
     /*
-     * Register MMIO region for flash device.
+     * Register guest physical backing for the EFI NVRAM flash device.
+     * When MMIO2 backing is active, map it directly and attach a write-only PGM
+     * handler in Read-Array mode so reads run in hardware with zero VM-exits.
      */
-    rc = PDMDevHlpMmioCreateEx(pDevIns, pThisCC->cbNvram, IOMMMIO_FLAGS_READ_PASSTHRU | IOMMMIO_FLAGS_WRITE_PASSTHRU,
-                               NULL /*pPciDev*/,  UINT32_MAX, efiR3NvMmioWrite, efiR3NvMmioRead, NULL, NULL /*pvUser*/,
-                               "Flash Memory", &pThis->hMmioFlash);
-    AssertRCReturn(rc, rc);
-    rc = PDMDevHlpMmioMap(pDevIns, pThis->hMmioFlash, pThisCC->GCPhysNvram);
-    AssertRCReturn(rc, rc);
-
-    LogRel(("EFI: Registered %uKB flash at %RGp\n", pThisCC->cbNvram / _1K, pThisCC->GCPhysNvram));
+    if (pThisCC->pbFlashMmio2)
+    {
+        rc = PDMDevHlpPGMHandlerPhysicalTypeRegister(pDevIns, PGMPHYSHANDLERKIND_WRITE, efiR3FlashPhysHandler,
+                                                     "EFI Flash Read-Array", &pThisCC->hFlashWriteHandlerType);
+        AssertRCReturn(rc, rc);
+        rc = PDMDevHlpPGMHandlerPhysicalTypeRegister(pDevIns, PGMPHYSHANDLERKIND_ALL, efiR3FlashPhysHandler,
+                                                     "EFI Flash Command Mode", &pThisCC->hFlashAllHandlerType);
+        AssertRCReturn(rc, rc);
+        rc = PDMDevHlpMmio2Map(pDevIns, pThis->hMmio2Flash, pThisCC->GCPhysNvram);
+        AssertRCReturn(rc, rc);
+        efiR3FlashSyncMapping(pDevIns);
+        LogRel(("EFI: Registered %uKB flash at %RGp (direct read-only MMIO2 backing)\n",
+                pThisCC->cbNvram / _1K, pThisCC->GCPhysNvram));
+    }
+    else
+    {
+        rc = PDMDevHlpMmioCreateEx(pDevIns, pThisCC->cbNvram, IOMMMIO_FLAGS_READ_PASSTHRU | IOMMMIO_FLAGS_WRITE_PASSTHRU,
+                                   NULL /*pPciDev*/,  UINT32_MAX, efiR3NvMmioWrite, efiR3NvMmioRead, NULL, NULL /*pvUser*/,
+                                   "Flash Memory", &pThis->hMmioFlash);
+        AssertRCReturn(rc, rc);
+        rc = PDMDevHlpMmioMap(pDevIns, pThis->hMmioFlash, pThisCC->GCPhysNvram);
+        AssertRCReturn(rc, rc);
+        LogRel(("EFI: Registered %uKB flash at %RGp\n", pThisCC->cbNvram / _1K, pThisCC->GCPhysNvram));
+    }
     return VINF_SUCCESS;
 }
 
@@ -1845,8 +1970,11 @@ static DECLCALLBACK(int)  efiRZConstruct(PPDMDEVINS pDevIns)
     PDEVEFI pThis = PDMDEVINS_2_DATA(pDevIns, PDEVEFI);
 
 # if 1
-    int rc = PDMDevHlpMmioSetUpContext(pDevIns, pThis->hMmioFlash, efiR3NvMmioWrite, efiR3NvMmioRead, NULL /*pvUser*/);
-    AssertRCReturn(rc, rc);
+    if (pThis->hMmioFlash != NIL_IOMMMIOHANDLE)
+    {
+        int rc = PDMDevHlpMmioSetUpContext(pDevIns, pThis->hMmioFlash, efiR3NvMmioWrite, efiR3NvMmioRead, NULL /*pvUser*/);
+        AssertRCReturn(rc, rc);
+    }
 # else
     RT_NOREF(pDevIns, pThis); (void)&efiR3NvMmioRead; (void)&efiR3NvMmioWrite;
 # endif
