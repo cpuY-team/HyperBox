@@ -490,7 +490,17 @@ void UIMotherboardFeaturesEditor::updateEfiFirmwareControls()
         m_pSelectorCustomEfiPath->setEnabled(fEfiOn);
     }
     if (m_pCheckBoxEnableSecureBoot)
+    {
+        if (fLibreboot && m_pCheckBoxEnableSecureBoot->isChecked())
+        {
+            m_fEnableSecureBoot = false;
+            m_pCheckBoxEnableSecureBoot->setChecked(false);
+        }
         m_pCheckBoxEnableSecureBoot->setEnabled(fEfiOn && !fLibreboot);
+        m_pCheckBoxEnableSecureBoot->setToolTip(fLibreboot
+            ? tr("Secure Boot is not supported by Libreboot (coreboot + SeaBIOS/U-Boot)")
+            : tr("Use secure boot emulation"));
+    }
     rebuildLayout();
 }
 
