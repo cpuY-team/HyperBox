@@ -79,8 +79,17 @@ jobs:
 
           cat > LocalConfig.kmk <<EOF
           VBOX_GCC_WERR                                :=
+          VBOX_DEF_MACOSX_VERSION_MIN                  := 15.0
+          PATH_SDK_MACOSX150                           := $MACOS_SDK
+          PATH_SDK_MACOSX145                           := $MACOS_SDK
+          VBOX_WITH_DXMT                               :=
+          VBOX_WITH_VMSVGA3D                           :=
+          VBOX_WITH_VMSVGA3D_DX                        :=
+          VBOX_WITH_3D_ACCELERATION                    :=
           VBOX_WITH_HARDENING                          :=
           VBOX_WITHOUT_HARDENING                       := 1
+          VBOX_WITH_QT                                 := 1
+          VBOX_WITH_QTGUI                              := 1
           VBOX_WITH_ORACLE_QT                          :=
           VBOX_SIGNING_MODE                            :=
           VBOX_WITH_DARWIN_R0_DARWIN_IMAGE_VERIFICATION :=
@@ -92,6 +101,8 @@ jobs:
           VBOX_WITH_UNATTENDED                         :=
           VBOX_WITH_WEBSERVICES                        :=
           VBOX_PATH_QT                                 := $QT_DIR
+          VBOX_PATH_QT_LIB                             := $QT_DIR/lib
+          VBOX_PATH_QT_FRAMEWORKS                      := $QT_DIR/lib
           PATH_SDK_QT6                                 := $QT_DIR
           PATH_SDK_QT6_BIN                             := $QT_DIR/bin
           PATH_SDK_QT6_INC                             := $QT_DIR/include

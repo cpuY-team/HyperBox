@@ -1838,6 +1838,7 @@ class LibraryCheck(CheckBase):
                     self.asLibPaths.insert(0, sPathFramework);
                     # Include the framework headers.
                     self.asIncPaths.insert(0, f'{sPathBase}/lib/QtCore.framework/Headers');
+                    self.asCompilerArgs.extend([ '-F', f'{sPathBase}/lib' ]);
                     # More stuff needed in order to get it linked.
                     self.asLinkerArgs.extend([ '-std=c++17', '-framework', 'QtCore', '-F', f'{sPathBase}/lib', '-g', '-O', '-Wall' ]);
 
