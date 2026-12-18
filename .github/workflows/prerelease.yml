@@ -359,6 +359,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
           if (Test-Path "$root\docs\FIRMWARE.md") { Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force }
           if (Test-Path "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md") { Copy-Item "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md" "$stage\docs\" -Force }
+          if (Test-Path "$root\docs\MACOS-USB3.md") { Copy-Item "$root\docs\MACOS-USB3.md" "$stage\docs\" -Force }
 
           & "$stage\VBoxManage.exe" --version
           $prodName = (Get-Item "$stage\VirtualBox.exe").VersionInfo.ProductName
@@ -515,6 +516,7 @@ jobs:
           cp README.md ROADMAP.md "$STAGE/"
           [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
           [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
+          [ -f docs/MACOS-USB3.md ] && cp docs/MACOS-USB3.md "$STAGE/docs/"
 
           cat > "$STAGE/hyperbox.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -553,7 +555,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-15
+            runner: macos-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
@@ -649,6 +651,7 @@ jobs:
             cp README.md ROADMAP.md "$STAGE/"
             [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
             [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
+            [ -f docs/MACOS-USB3.md ] && cp docs/MACOS-USB3.md "$STAGE/docs/"
             hdiutil create -volname "HyperBox ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
           fi
           ls -lh "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
@@ -714,6 +717,11 @@ jobs:
             2. **Custom RGB UEFI** (`VBoxEFI-amd64-CUSTOM-RGB.fd`)
             3. **Libreboot Full** (`HyperBox-Libreboot-amd64.rom` — coreboot 25.06 + SeaBIOS + GRUB2 + U-Boot UEFI + MemTest86+ + SeaVGABIOS)
             4. **Custom File...** (external `.fd` / `.rom` / `.bin`)
+
+            ### Highlights
+            - **Native USB 3.0 (xHCI)** enabled out-of-the-box without requiring the Oracle Extension Pack (selectable xHCI chip models via `VBoxInternal2/XhciChipType`).
+            - **macOS Guest Support & Apple SMC Spoofing GUI** (`Settings → System → Motherboard → Apple SMC Spoofing`) with Mac model profiles, custom overrides (revision, branch, platform, battery, temperature, OSK), Intel TSC frequency CPUID synthesis, and AMD Ryzen WHPX compatibility.
+            - **AMD Ryzen Zen 4/5 & Windows WHPX Optimizations** (dual-CCD awareness, faster UEFI/NVRAM boot, reboot stability).
 
             ### Quick Start
             - **Windows x64 (`Win_amd64.zip`)**: Enable **Windows Hypervisor Platform** in Windows Features → extract ZIP → run `switch-to-hyperbox.cmd` as Administrator → launch `VirtualBox.exe` (window title: **HyperBox**). Run `restore-oracle-vbox.cmd` anytime to restore Oracle VirtualBox COM registration.

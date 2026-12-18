@@ -714,6 +714,7 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS108")
                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS109");
 
+#if defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86)
             /*
              * macOS x86_64 kernels reject non-Intel CPUID vendors (e.g. AuthenticAMD
              * on AMD Ryzen hosts). Automatically select a macOS-compatible Intel CPU
@@ -735,6 +736,7 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
                         "(override with --cpu-profile or VBoxInternal2/MacOSAutoCpuProfile=0)\n",
                         pszMacCpuProfile));
             }
+#endif
 
             /* Fake the CPU family/model so older Mac OS X releases work on newer Intel CPUs. */
             uint32_t uMaxIntelFamilyModelStep = UINT32_MAX;

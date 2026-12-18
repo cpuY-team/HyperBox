@@ -1555,6 +1555,11 @@ class LibraryCheck(CheckBase):
         self.printVerbose(1, 'Found header files:');
         for sHdr, sPath in setHdrFound.items():
             self.printVerbose(1, f'\t{os.path.join(sPath, sHdr)}');
+            # On Linux hosts with multiple GCC/libstdc++ versions installed (e.g. Ubuntu 24.04 arm64
+            # with g++-13 default and /usr/include/c++/14 also present), forcing -I/usr/include/c++/<ver>
+            # breaks compilation with the active g++. Let g++ resolve its own matching C++ stdlib headers.
+            if sHdr == 'iostream' and self.enmBuildTarget == BuildTarget.LINUX and sPath.startswith('/usr/include/c++'):
+                continue;
             if sPath != '/usr/include':
                 asIncPaths.extend([ sPath ]);
 
