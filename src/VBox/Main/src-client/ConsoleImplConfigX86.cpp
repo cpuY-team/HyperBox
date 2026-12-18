@@ -1306,8 +1306,12 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
         /*
          * System Management Controller (SMC)
          */
-        BOOL fSmcEnabled;
-        fSmcEnabled = fOsXGuest;
+        Utf8Str strSmcProfile;
+        GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcProfile", &strSmcProfile);
+        bool const fSmcDisabledExplicitly =    strSmcProfile.equalsIgnoreCase("off")
+                                            || strSmcProfile.equalsIgnoreCase("none")
+                                            || strSmcProfile.equalsIgnoreCase("disabled");
+        BOOL fSmcEnabled = (fOsXGuest || strSmcProfile.isNotEmpty()) && !fSmcDisabledExplicitly;
         if (fSmcEnabled)
         {
             InsertConfigNode(pDevices, "smc", &pDev);
@@ -1323,8 +1327,6 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
                                        || osTypeId == GUEST_OS_ID_STR_X64("MacOS14")
                                        || osTypeId == GUEST_OS_ID_STR_X64("MacOS15");
 
-            Utf8Str strSmcProfile;
-            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcProfile", &strSmcProfile);
             if (strSmcProfile.isEmpty())
                 strSmcProfile = fModernMacSmc ? "iMacPro1,1" : "MacBookPro11,3";
             InsertConfigString(pCfg, "Profile", strSmcProfile);

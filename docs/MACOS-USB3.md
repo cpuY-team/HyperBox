@@ -72,3 +72,4 @@ Added to `include/VBox/ostypes.h`, `src/VBox/Main/src-all/Global.cpp`, and `UIIc
      VBoxManage setextradata "<VM>" "VBoxInternal2/SmcCpuTempC" "42"
      ```
    - Supports per-VM or global `VBoxInternal2/SmcDeviceKey` extradata as well as the `HYPERBOX_MACOS_OSK` environment variable fallback on non-Apple hosts.
+   - **GUI Option**: Configurable directly in **Settings → System → Motherboard → Apple SMC Spoofing** (profile selector: `Auto (OS Default)`, `iMacPro1,1`, `MacPro7,1`, `iMac20,1`, `MacBookPro16,1`, `MacBookPro11,3`, `VirtualBox Legacy`, `Disabled`) plus an expandable **Custom SMC Overrides** panel for `SMC Revision`, `Branch / Platform`, `Battery / CPU Temp`, and `OSK Key`.

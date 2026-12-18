@@ -29,8 +29,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
+#include <QSpinBox>
 
 /* GUI includes: */
 #include "UIFilePathSelector.h"
@@ -49,6 +52,18 @@ namespace
     const char *s_pszFirmwareLibreboot = "HyperBox-Libreboot-amd64.rom";
     /** Sentinel combo item data for selecting an external custom UEFI/BIOS file. */
     const char *s_pszEfiRomCustomFileSentinel = "__custom_file__";
+
+    /** Built-in Apple SMC spoofing profiles (HyperBox). */
+    const char *s_apszSmcProfiles[] =
+    {
+        "iMacPro1,1",
+        "MacPro7,1",
+        "iMac20,1",
+        "MacBookPro16,1",
+        "MacBookPro11,3",
+        "VirtualBox",
+        "off"
+    };
 }
 
 
@@ -69,6 +84,21 @@ UIMotherboardFeaturesEditor::UIMotherboardFeaturesEditor(QWidget *pParent /* = 0
     , m_pSelectorCustomEfiPath(0)
     , m_pCheckBoxEnableSecureBoot(0)
     , m_pPushButtonResetSecureBoot(0)
+    , m_pLabelSmcProfile(0)
+    , m_pComboSmcProfile(0)
+    , m_pCheckBoxSmcCustomOverrides(0)
+    , m_pLabelSmcRevision(0)
+    , m_pEditSmcRevision(0)
+    , m_pLabelSmcBranchPlatform(0)
+    , m_pWidgetSmcBranchPlatform(0)
+    , m_pEditSmcBranch(0)
+    , m_pEditSmcPlatform(0)
+    , m_pLabelSmcSensors(0)
+    , m_pWidgetSmcSensors(0)
+    , m_pComboSmcBattery(0)
+    , m_pSpinSmcCpuTemp(0)
+    , m_pLabelSmcDeviceKey(0)
+    , m_pEditSmcDeviceKey(0)
 {
     prepare();
 }
@@ -208,6 +238,200 @@ bool UIMotherboardFeaturesEditor::isResetSecureBoot() const
            : false;
 }
 
+void UIMotherboardFeaturesEditor::setSmcProfile(const QString &strProfile)
+{
+    m_strSmcProfile = strProfile.trimmed();
+    if (m_pComboSmcProfile)
+    {
+        m_pComboSmcProfile->blockSignals(true);
+        int iIdx = m_pComboSmcProfile->findData(m_strSmcProfile);
+        if (iIdx == -1 && !m_strSmcProfile.isEmpty())
+        {
+            /* Support case-insensitive match or unknown custom profile string: */
+            for (int i = 0; i < m_pComboSmcProfile->count(); ++i)
+            {
+                if (m_pComboSmcProfile->itemData(i).toString().compare(m_strSmcProfile, Qt::CaseInsensitive) == 0)
+                {
+                    iIdx = i;
+                    break;
+                }
+            }
+            if (iIdx == -1)
+            {
+                m_pComboSmcProfile->addItem(m_strSmcProfile, m_strSmcProfile);
+                iIdx = m_pComboSmcProfile->count() - 1;
+            }
+        }
+        if (iIdx != -1)
+            m_pComboSmcProfile->setCurrentIndex(iIdx);
+        m_pComboSmcProfile->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcProfile() const
+{
+    return m_pComboSmcProfile ? m_pComboSmcProfile->currentData().toString() : m_strSmcProfile;
+}
+
+void UIMotherboardFeaturesEditor::setSmcRevision(const QString &strRevision)
+{
+    m_strSmcRevision = strRevision.trimmed();
+    if (m_pEditSmcRevision)
+    {
+        m_pEditSmcRevision->blockSignals(true);
+        m_pEditSmcRevision->setText(m_strSmcRevision);
+        m_pEditSmcRevision->blockSignals(false);
+    }
+    if (!m_strSmcRevision.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcRevision() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    return m_pEditSmcRevision ? m_pEditSmcRevision->text().trimmed() : m_strSmcRevision;
+}
+
+void UIMotherboardFeaturesEditor::setSmcBranch(const QString &strBranch)
+{
+    m_strSmcBranch = strBranch.trimmed();
+    if (m_pEditSmcBranch)
+    {
+        m_pEditSmcBranch->blockSignals(true);
+        m_pEditSmcBranch->setText(m_strSmcBranch);
+        m_pEditSmcBranch->blockSignals(false);
+    }
+    if (!m_strSmcBranch.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcBranch() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    return m_pEditSmcBranch ? m_pEditSmcBranch->text().trimmed() : m_strSmcBranch;
+}
+
+void UIMotherboardFeaturesEditor::setSmcPlatform(const QString &strPlatform)
+{
+    m_strSmcPlatform = strPlatform.trimmed();
+    if (m_pEditSmcPlatform)
+    {
+        m_pEditSmcPlatform->blockSignals(true);
+        m_pEditSmcPlatform->setText(m_strSmcPlatform);
+        m_pEditSmcPlatform->blockSignals(false);
+    }
+    if (!m_strSmcPlatform.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcPlatform() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    return m_pEditSmcPlatform ? m_pEditSmcPlatform->text().trimmed() : m_strSmcPlatform;
+}
+
+void UIMotherboardFeaturesEditor::setSmcBatteryCount(const QString &strBatteryCount)
+{
+    m_strSmcBatteryCount = strBatteryCount.trimmed();
+    if (m_pComboSmcBattery)
+    {
+        m_pComboSmcBattery->blockSignals(true);
+        int iIdx = m_pComboSmcBattery->findData(m_strSmcBatteryCount);
+        if (iIdx == -1)
+            iIdx = 0;
+        m_pComboSmcBattery->setCurrentIndex(iIdx);
+        m_pComboSmcBattery->blockSignals(false);
+    }
+    if (!m_strSmcBatteryCount.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcBatteryCount() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    return m_pComboSmcBattery ? m_pComboSmcBattery->currentData().toString() : m_strSmcBatteryCount;
+}
+
+void UIMotherboardFeaturesEditor::setSmcCpuTempC(const QString &strCpuTempC)
+{
+    m_strSmcCpuTempC = strCpuTempC.trimmed();
+    if (m_pSpinSmcCpuTemp)
+    {
+        m_pSpinSmcCpuTemp->blockSignals(true);
+        bool fOk = false;
+        const int iTemp = m_strSmcCpuTempC.toInt(&fOk);
+        m_pSpinSmcCpuTemp->setValue(fOk && iTemp > 0 ? iTemp : 0);
+        m_pSpinSmcCpuTemp->blockSignals(false);
+    }
+    if (!m_strSmcCpuTempC.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcCpuTempC() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    if (!m_pSpinSmcCpuTemp)
+        return m_strSmcCpuTempC;
+    const int iVal = m_pSpinSmcCpuTemp->value();
+    return iVal > 0 ? QString::number(iVal) : QString();
+}
+
+void UIMotherboardFeaturesEditor::setSmcDeviceKey(const QString &strDeviceKey)
+{
+    m_strSmcDeviceKey = strDeviceKey;
+    if (m_pEditSmcDeviceKey)
+    {
+        m_pEditSmcDeviceKey->blockSignals(true);
+        m_pEditSmcDeviceKey->setText(m_strSmcDeviceKey);
+        m_pEditSmcDeviceKey->blockSignals(false);
+    }
+    if (!m_strSmcDeviceKey.isEmpty() && m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->blockSignals(true);
+        m_pCheckBoxSmcCustomOverrides->setChecked(true);
+        m_pCheckBoxSmcCustomOverrides->blockSignals(false);
+    }
+    updateSmcControls();
+}
+
+QString UIMotherboardFeaturesEditor::smcDeviceKey() const
+{
+    if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isChecked())
+        return QString();
+    return m_pEditSmcDeviceKey ? m_pEditSmcDeviceKey->text() : m_strSmcDeviceKey;
+}
+
 int UIMotherboardFeaturesEditor::minimumLabelHorizontalHint() const
 {
     int iHint = m_pLabel ? m_pLabel->minimumSizeHint().width() : 0;
@@ -215,6 +439,16 @@ int UIMotherboardFeaturesEditor::minimumLabelHorizontalHint() const
         iHint = qMax(iHint, m_pLabelEfiFirmware->minimumSizeHint().width());
     if (m_pLabelCustomEfiPath && !m_pLabelCustomEfiPath->isHidden())
         iHint = qMax(iHint, m_pLabelCustomEfiPath->minimumSizeHint().width());
+    if (m_pLabelSmcProfile && !m_pLabelSmcProfile->isHidden())
+        iHint = qMax(iHint, m_pLabelSmcProfile->minimumSizeHint().width());
+    if (m_pLabelSmcRevision && !m_pLabelSmcRevision->isHidden())
+        iHint = qMax(iHint, m_pLabelSmcRevision->minimumSizeHint().width());
+    if (m_pLabelSmcBranchPlatform && !m_pLabelSmcBranchPlatform->isHidden())
+        iHint = qMax(iHint, m_pLabelSmcBranchPlatform->minimumSizeHint().width());
+    if (m_pLabelSmcSensors && !m_pLabelSmcSensors->isHidden())
+        iHint = qMax(iHint, m_pLabelSmcSensors->minimumSizeHint().width());
+    if (m_pLabelSmcDeviceKey && !m_pLabelSmcDeviceKey->isHidden())
+        iHint = qMax(iHint, m_pLabelSmcDeviceKey->minimumSizeHint().width());
     return iHint;
 }
 
@@ -234,6 +468,7 @@ void UIMotherboardFeaturesEditor::handleFilterChange()
     if (m_pCheckBoxEnableIoApic)
         m_pCheckBoxEnableIoApic->setVisible(!fARMMachine);
     populateEfiFirmwareCombo();
+    updateSmcControls();
     rebuildLayout();
 }
 
@@ -292,6 +527,85 @@ void UIMotherboardFeaturesEditor::sltRetranslateUI()
     {
         m_pPushButtonResetSecureBoot->setText(tr("&Reset Secure Boot Keys"));
         m_pPushButtonResetSecureBoot->setToolTip(tr("Reset secure boot keys to default"));
+    }
+    if (m_pLabelSmcProfile)
+        m_pLabelSmcProfile->setText(tr("Apple &SMC Spoofing"));
+    if (m_pComboSmcProfile)
+    {
+        for (int i = 0; i < m_pComboSmcProfile->count(); ++i)
+        {
+            const QString strData = m_pComboSmcProfile->itemData(i).toString();
+            if (strData.isEmpty())
+                m_pComboSmcProfile->setItemText(i, tr("Auto (OS Default)"));
+            else if (strData == QLatin1String("iMacPro1,1"))
+                m_pComboSmcProfile->setItemText(i, tr("iMacPro1,1 (SMC 2.45f0 / j137 — Desktop)"));
+            else if (strData == QLatin1String("MacPro7,1"))
+                m_pComboSmcProfile->setItemText(i, tr("MacPro7,1 (SMC 2.51f3 / j160 — Desktop)"));
+            else if (strData == QLatin1String("iMac20,1"))
+                m_pComboSmcProfile->setItemText(i, tr("iMac20,1 (SMC 2.55f1 / j185 — Desktop)"));
+            else if (strData == QLatin1String("MacBookPro16,1"))
+                m_pComboSmcProfile->setItemText(i, tr("MacBookPro16,1 (SMC 2.58f1 / j152f — Laptop)"));
+            else if (strData == QLatin1String("MacBookPro11,3"))
+                m_pComboSmcProfile->setItemText(i, tr("MacBookPro11,3 (SMC 2.19f12 / d8 — Legacy Laptop)"));
+            else if (strData == QLatin1String("VirtualBox"))
+                m_pComboSmcProfile->setItemText(i, tr("VirtualBox Legacy (SMC 2.03f53 / t9)"));
+            else if (strData == QLatin1String("off"))
+                m_pComboSmcProfile->setItemText(i, tr("Disabled"));
+        }
+        m_pComboSmcProfile->setToolTip(tr("Select the synchronized Apple SMC + SMBIOS spoofing profile (macOS 10.14–15 defaults to iMacPro1,1)"));
+    }
+    if (m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->setText(tr("Custom SMC &Overrides"));
+        m_pCheckBoxSmcCustomOverrides->setToolTip(tr("Override individual Apple SMC keys (REV, RBr, RPlt, BNum, TC0P, OSK) on top of the selected profile"));
+    }
+    if (m_pLabelSmcRevision)
+        m_pLabelSmcRevision->setText(tr("SMC Re&vision"));
+    if (m_pEditSmcRevision)
+    {
+        m_pEditSmcRevision->setPlaceholderText(tr("Profile default (e.g. 2.45f0)"));
+        m_pEditSmcRevision->setToolTip(tr("Override Apple SMC REV/RVBF/RVUF revision string (e.g. 2.51f3). Leave blank for profile default."));
+    }
+    if (m_pLabelSmcBranchPlatform)
+        m_pLabelSmcBranchPlatform->setText(tr("SMC &Branch / Platform"));
+    if (m_pEditSmcBranch)
+    {
+        m_pEditSmcBranch->setPlaceholderText(tr("Branch (e.g. j137)"));
+        m_pEditSmcBranch->setToolTip(tr("Override Apple SMC RBr key (up to 8 chars, e.g. j137). Leave blank for profile default."));
+    }
+    if (m_pEditSmcPlatform)
+    {
+        m_pEditSmcPlatform->setPlaceholderText(tr("Platform (e.g. j137)"));
+        m_pEditSmcPlatform->setToolTip(tr("Override Apple SMC RPlt key (up to 8 chars, e.g. j137). Leave blank for profile default."));
+    }
+    if (m_pLabelSmcSensors)
+        m_pLabelSmcSensors->setText(tr("SMC Ba&ttery / Temp"));
+    if (m_pComboSmcBattery)
+    {
+        for (int i = 0; i < m_pComboSmcBattery->count(); ++i)
+        {
+            const QString strData = m_pComboSmcBattery->itemData(i).toString();
+            if (strData.isEmpty())
+                m_pComboSmcBattery->setItemText(i, tr("Battery: Profile Default"));
+            else if (strData == QLatin1String("0"))
+                m_pComboSmcBattery->setItemText(i, tr("0 (Desktop)"));
+            else if (strData == QLatin1String("1"))
+                m_pComboSmcBattery->setItemText(i, tr("1 (Laptop)"));
+        }
+        m_pComboSmcBattery->setToolTip(tr("Override SMC BNum/BATP/BEMB battery presence keys"));
+    }
+    if (m_pSpinSmcCpuTemp)
+    {
+        m_pSpinSmcCpuTemp->setSpecialValueText(tr("Temp: Auto"));
+        m_pSpinSmcCpuTemp->setSuffix(tr(" \xC2\xB0" "C"));
+        m_pSpinSmcCpuTemp->setToolTip(tr("Override SMC TC0P CPU proximity temperature in Celsius (0 = profile default 40 C)"));
+    }
+    if (m_pLabelSmcDeviceKey)
+        m_pLabelSmcDeviceKey->setText(tr("SMC OS&K Key"));
+    if (m_pEditSmcDeviceKey)
+    {
+        m_pEditSmcDeviceKey->setPlaceholderText(tr("Optional 64-byte OSK (or HYPERBOX_MACOS_OSK env var)"));
+        m_pEditSmcDeviceKey->setToolTip(tr("Optional 64-character Apple SMC OSK0+OSK1 key (VBoxInternal2/SmcDeviceKey). Leave blank to use HYPERBOX_MACOS_OSK or host Apple SMC."));
     }
 }
 
@@ -357,6 +671,24 @@ void UIMotherboardFeaturesEditor::sltResetSecureBoot()
             sltHandleEnableSecureBootToggling();
         }
     }
+}
+
+void UIMotherboardFeaturesEditor::sltHandleSmcProfileChange()
+{
+    m_strSmcProfile = smcProfile();
+    updateSmcControls();
+    emit sigChangedSmc();
+}
+
+void UIMotherboardFeaturesEditor::sltHandleSmcOverridesToggling()
+{
+    updateSmcControls();
+    emit sigChangedSmc();
+}
+
+void UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange()
+{
+    emit sigChangedSmc();
 }
 
 void UIMotherboardFeaturesEditor::prepare()
@@ -430,7 +762,97 @@ void UIMotherboardFeaturesEditor::prepare()
                     this, &UIMotherboardFeaturesEditor::sltResetSecureBoot);
         }
 
+        /* Prepare Apple SMC spoofing controls (HyperBox): */
+        m_pLabelSmcProfile = new QLabel(this);
+        if (m_pLabelSmcProfile)
+            m_pLabelSmcProfile->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pComboSmcProfile = new QComboBox(this);
+        if (m_pComboSmcProfile)
+        {
+            m_pComboSmcProfile->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+            if (m_pLabelSmcProfile)
+                m_pLabelSmcProfile->setBuddy(m_pComboSmcProfile);
+            connect(m_pComboSmcProfile, &QComboBox::currentIndexChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcProfileChange);
+        }
+        m_pCheckBoxSmcCustomOverrides = new QCheckBox(this);
+        if (m_pCheckBoxSmcCustomOverrides)
+            connect(m_pCheckBoxSmcCustomOverrides, &QCheckBox::stateChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverridesToggling);
+
+        m_pLabelSmcRevision = new QLabel(this);
+        if (m_pLabelSmcRevision)
+            m_pLabelSmcRevision->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pEditSmcRevision = new QLineEdit(this);
+        if (m_pEditSmcRevision)
+        {
+            m_pEditSmcRevision->setMaxLength(16);
+            if (m_pLabelSmcRevision)
+                m_pLabelSmcRevision->setBuddy(m_pEditSmcRevision);
+            connect(m_pEditSmcRevision, &QLineEdit::textChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+        }
+
+        m_pLabelSmcBranchPlatform = new QLabel(this);
+        if (m_pLabelSmcBranchPlatform)
+            m_pLabelSmcBranchPlatform->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pWidgetSmcBranchPlatform = new QWidget(this);
+        if (m_pWidgetSmcBranchPlatform)
+        {
+            QHBoxLayout *pLayoutBP = new QHBoxLayout(m_pWidgetSmcBranchPlatform);
+            pLayoutBP->setContentsMargins(0, 0, 0, 0);
+            m_pEditSmcBranch = new QLineEdit(m_pWidgetSmcBranchPlatform);
+            m_pEditSmcBranch->setMaxLength(8);
+            m_pEditSmcPlatform = new QLineEdit(m_pWidgetSmcBranchPlatform);
+            m_pEditSmcPlatform->setMaxLength(8);
+            if (m_pLabelSmcBranchPlatform)
+                m_pLabelSmcBranchPlatform->setBuddy(m_pEditSmcBranch);
+            pLayoutBP->addWidget(m_pEditSmcBranch);
+            pLayoutBP->addWidget(m_pEditSmcPlatform);
+            connect(m_pEditSmcBranch, &QLineEdit::textChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+            connect(m_pEditSmcPlatform, &QLineEdit::textChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+        }
+
+        m_pLabelSmcSensors = new QLabel(this);
+        if (m_pLabelSmcSensors)
+            m_pLabelSmcSensors->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pWidgetSmcSensors = new QWidget(this);
+        if (m_pWidgetSmcSensors)
+        {
+            QHBoxLayout *pLayoutSensors = new QHBoxLayout(m_pWidgetSmcSensors);
+            pLayoutSensors->setContentsMargins(0, 0, 0, 0);
+            m_pComboSmcBattery = new QComboBox(m_pWidgetSmcSensors);
+            m_pSpinSmcCpuTemp = new QSpinBox(m_pWidgetSmcSensors);
+            m_pSpinSmcCpuTemp->setRange(0, 100);
+            m_pSpinSmcCpuTemp->setValue(0);
+            if (m_pLabelSmcSensors)
+                m_pLabelSmcSensors->setBuddy(m_pComboSmcBattery);
+            pLayoutSensors->addWidget(m_pComboSmcBattery, 1);
+            pLayoutSensors->addWidget(m_pSpinSmcCpuTemp);
+            connect(m_pComboSmcBattery, &QComboBox::currentIndexChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+            connect(m_pSpinSmcCpuTemp, QOverload<int>::of(&QSpinBox::valueChanged),
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+        }
+
+        m_pLabelSmcDeviceKey = new QLabel(this);
+        if (m_pLabelSmcDeviceKey)
+            m_pLabelSmcDeviceKey->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        m_pEditSmcDeviceKey = new QLineEdit(this);
+        if (m_pEditSmcDeviceKey)
+        {
+            m_pEditSmcDeviceKey->setMaxLength(128);
+            if (m_pLabelSmcDeviceKey)
+                m_pLabelSmcDeviceKey->setBuddy(m_pEditSmcDeviceKey);
+            connect(m_pEditSmcDeviceKey, &QLineEdit::textChanged,
+                    this, &UIMotherboardFeaturesEditor::sltHandleSmcOverrideValueChange);
+        }
+
         populateEfiFirmwareCombo();
+        populateSmcCombos();
+        updateSmcControls();
         rebuildLayout();
     }
 
@@ -466,6 +888,71 @@ void UIMotherboardFeaturesEditor::populateEfiFirmwareCombo()
 
     sltRetranslateUI();
     setEfiRom(strCurrentEfiRom);
+}
+
+void UIMotherboardFeaturesEditor::populateSmcCombos()
+{
+    if (m_pComboSmcProfile)
+    {
+        m_pComboSmcProfile->blockSignals(true);
+        m_pComboSmcProfile->clear();
+        m_pComboSmcProfile->addItem(QString(), QString());
+        for (size_t i = 0; i < RT_ELEMENTS(s_apszSmcProfiles); ++i)
+            m_pComboSmcProfile->addItem(QString(), QString::fromLatin1(s_apszSmcProfiles[i]));
+        m_pComboSmcProfile->blockSignals(false);
+    }
+    if (m_pComboSmcBattery)
+    {
+        m_pComboSmcBattery->blockSignals(true);
+        m_pComboSmcBattery->clear();
+        m_pComboSmcBattery->addItem(QString(), QString());
+        m_pComboSmcBattery->addItem(QString(), QStringLiteral("0"));
+        m_pComboSmcBattery->addItem(QString(), QStringLiteral("1"));
+        m_pComboSmcBattery->blockSignals(false);
+    }
+    sltRetranslateUI();
+}
+
+void UIMotherboardFeaturesEditor::updateSmcControls()
+{
+    const KPlatformArchitecture enmArch = optionalFlags().contains("arch")
+                                        ? optionalFlags().value("arch").value<KPlatformArchitecture>()
+                                        : KPlatformArchitecture_x86;
+    const bool fShowSmc = (enmArch != KPlatformArchitecture_ARM);
+    const QString strProf = smcProfile();
+    const bool fDisabled = strProf.compare(QLatin1String("off"), Qt::CaseInsensitive) == 0;
+    const bool fShowOverrides =    fShowSmc
+                                && !fDisabled
+                                && m_pCheckBoxSmcCustomOverrides
+                                && m_pCheckBoxSmcCustomOverrides->isChecked();
+
+    if (m_pLabelSmcProfile)
+        m_pLabelSmcProfile->setVisible(fShowSmc);
+    if (m_pComboSmcProfile)
+        m_pComboSmcProfile->setVisible(fShowSmc);
+    if (m_pCheckBoxSmcCustomOverrides)
+    {
+        m_pCheckBoxSmcCustomOverrides->setVisible(fShowSmc);
+        m_pCheckBoxSmcCustomOverrides->setEnabled(!fDisabled);
+    }
+    if (m_pLabelSmcRevision)
+        m_pLabelSmcRevision->setVisible(fShowOverrides);
+    if (m_pEditSmcRevision)
+        m_pEditSmcRevision->setVisible(fShowOverrides);
+    if (m_pLabelSmcBranchPlatform)
+        m_pLabelSmcBranchPlatform->setVisible(fShowOverrides);
+    if (m_pWidgetSmcBranchPlatform)
+        m_pWidgetSmcBranchPlatform->setVisible(fShowOverrides);
+    if (m_pLabelSmcSensors)
+        m_pLabelSmcSensors->setVisible(fShowOverrides);
+    if (m_pWidgetSmcSensors)
+        m_pWidgetSmcSensors->setVisible(fShowOverrides);
+    if (m_pLabelSmcDeviceKey)
+        m_pLabelSmcDeviceKey->setVisible(fShowOverrides);
+    if (m_pEditSmcDeviceKey)
+        m_pEditSmcDeviceKey->setVisible(fShowOverrides);
+
+    rebuildLayout();
 }
 
 void UIMotherboardFeaturesEditor::updateEfiFirmwareControls()
@@ -519,6 +1006,17 @@ void UIMotherboardFeaturesEditor::rebuildLayout()
         m_pLayout->removeWidget(m_pSelectorCustomEfiPath);
         m_pLayout->removeWidget(m_pCheckBoxEnableSecureBoot);
         m_pLayout->removeWidget(m_pPushButtonResetSecureBoot);
+        m_pLayout->removeWidget(m_pLabelSmcProfile);
+        m_pLayout->removeWidget(m_pComboSmcProfile);
+        m_pLayout->removeWidget(m_pCheckBoxSmcCustomOverrides);
+        m_pLayout->removeWidget(m_pLabelSmcRevision);
+        m_pLayout->removeWidget(m_pEditSmcRevision);
+        m_pLayout->removeWidget(m_pLabelSmcBranchPlatform);
+        m_pLayout->removeWidget(m_pWidgetSmcBranchPlatform);
+        m_pLayout->removeWidget(m_pLabelSmcSensors);
+        m_pLayout->removeWidget(m_pWidgetSmcSensors);
+        m_pLayout->removeWidget(m_pLabelSmcDeviceKey);
+        m_pLayout->removeWidget(m_pEditSmcDeviceKey);
 
         /* Put them back only if they are visible: */
         int i = 0;
@@ -546,5 +1044,37 @@ void UIMotherboardFeaturesEditor::rebuildLayout()
             m_pLayout->addWidget(m_pCheckBoxEnableSecureBoot, i++, 1);
         if (m_pPushButtonResetSecureBoot && !m_pPushButtonResetSecureBoot->isHidden())
             m_pLayout->addWidget(m_pPushButtonResetSecureBoot, i++, 1);
+        if (m_pComboSmcProfile && !m_pComboSmcProfile->isHidden())
+        {
+            if (m_pLabelSmcProfile && !m_pLabelSmcProfile->isHidden())
+                m_pLayout->addWidget(m_pLabelSmcProfile, i, 0);
+            m_pLayout->addWidget(m_pComboSmcProfile, i++, 1);
+        }
+        if (m_pCheckBoxSmcCustomOverrides && !m_pCheckBoxSmcCustomOverrides->isHidden())
+            m_pLayout->addWidget(m_pCheckBoxSmcCustomOverrides, i++, 1);
+        if (m_pEditSmcRevision && !m_pEditSmcRevision->isHidden())
+        {
+            if (m_pLabelSmcRevision && !m_pLabelSmcRevision->isHidden())
+                m_pLayout->addWidget(m_pLabelSmcRevision, i, 0);
+            m_pLayout->addWidget(m_pEditSmcRevision, i++, 1);
+        }
+        if (m_pWidgetSmcBranchPlatform && !m_pWidgetSmcBranchPlatform->isHidden())
+        {
+            if (m_pLabelSmcBranchPlatform && !m_pLabelSmcBranchPlatform->isHidden())
+                m_pLayout->addWidget(m_pLabelSmcBranchPlatform, i, 0);
+            m_pLayout->addWidget(m_pWidgetSmcBranchPlatform, i++, 1);
+        }
+        if (m_pWidgetSmcSensors && !m_pWidgetSmcSensors->isHidden())
+        {
+            if (m_pLabelSmcSensors && !m_pLabelSmcSensors->isHidden())
+                m_pLayout->addWidget(m_pLabelSmcSensors, i, 0);
+            m_pLayout->addWidget(m_pWidgetSmcSensors, i++, 1);
+        }
+        if (m_pEditSmcDeviceKey && !m_pEditSmcDeviceKey->isHidden())
+        {
+            if (m_pLabelSmcDeviceKey && !m_pLabelSmcDeviceKey->isHidden())
+                m_pLayout->addWidget(m_pLabelSmcDeviceKey, i, 0);
+            m_pLayout->addWidget(m_pEditSmcDeviceKey, i++, 1);
+        }
     }
 }
