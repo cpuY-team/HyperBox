@@ -3499,8 +3499,26 @@ static int cpumR3InitMtrrCap(PVM pVM, bool fMtrrVarCountIsVirt)
     uint8_t const cProfileVarRangeRegs = pMtrrCapRange->uValue & MSR_IA32_MTRR_CAP_VCNT_MASK;
 
     /* Construct guest MTRR support capabilities. */
-    uint8_t const  cGuestVarRangeRegs = fMtrrVarCountIsVirt ? CPUMCTX_MAX_MTRRVAR_COUNT
+    uint8_t        cGuestVarRangeRegs = fMtrrVarCountIsVirt ? CPUMCTX_MAX_MTRRVAR_COUNT
                                                             : RT_MIN(cProfileVarRangeRegs, CPUMCTX_MAX_MTRRVAR_COUNT);
+#ifdef RT_OS_WINDOWS
+    /*
+     * Windows Hyper-V WHPX (NEM) does not allow overriding IA32_MTRR_CAP and executes
+     * variable MTRR MSR accesses natively in hardware (8 variable MTRRs on AMD hosts
+     * and WHPX). If CPUM advertises VCNT > 8 (e.g. virtualized 16, or 10 from an Intel
+     * CPU profile on an AMD host), an IEM/ExitOpt RDMSR(0xFE) returns VCNT > 8 and
+     * UEFI CpuDxe subsequently faults with #GP(0) on RDMSR(0x210) in WHPX and enters
+     * CpuDeadLoop(), freezing multi-vCPU UEFI VMs on reboot.
+     */
+    if (   VM_IS_NEM_ENABLED(pVM)
+        && !fMtrrVarCountIsVirt
+        && cGuestVarRangeRegs > 8)
+    {
+        LogRel(("CPUM: Clamping variable-range MTRRs from %u to 8 for Windows WHPX/NEM compatibility\n",
+                cGuestVarRangeRegs));
+        cGuestVarRangeRegs = 8;
+    }
+#endif
     uint64_t const uGstMtrrCap        = cGuestVarRangeRegs
                                       | MSR_IA32_MTRR_CAP_FIX
                                       | MSR_IA32_MTRR_CAP_WC;
@@ -3821,8 +3839,15 @@ int cpumR3InitCpuIdAndMsrs(PVM pVM, PCSUPHWVIRTMSRS pHostMsrs)
                          * guests have problems with a virtualized number of variable-range MTRRs, it is
                          * recommended to keep this enabled so that there are sufficient MTRRs to fully
                          * describe all regions of the guest RAM. */
+                        bool const fMtrrVarCountIsVirtDefault =
+#ifdef RT_OS_WINDOWS
+                            !VM_IS_NEM_ENABLED(pVM);
+#else
+                            true;
+#endif
                         bool fMtrrVarCountIsVirt;
-                        rc = CFGMR3QueryBoolDef(pCpumCfg, "MtrrVarCountIsVirtual", &fMtrrVarCountIsVirt, true);
+                        rc = CFGMR3QueryBoolDef(pCpumCfg, "MtrrVarCountIsVirtual", &fMtrrVarCountIsVirt,
+                                                fMtrrVarCountIsVirtDefault);
                         AssertRCReturn(rc, rc);
 
                         rc = cpumR3InitMtrrCap(pVM, fMtrrVarCountIsVirt);
