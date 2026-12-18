@@ -16,6 +16,11 @@ on:
         required: false
         type: boolean
         default: true
+      include_macos:
+        description: "Include macOS arm64 build (set false if GitHub macOS runners are at capacity)"
+        required: false
+        type: boolean
+        default: true
   push:
     tags:
       - "v*-*"
@@ -389,13 +394,13 @@ jobs:
             runner: ubuntu-24.04
             aqt_host: linux
             aqt_arch: linux_gcc_64
-            multilib: "gcc-multilib g++-multilib"
+            extra_pkgs: "gcc-multilib g++-multilib"
             experimental: false
           - arch: arm64
             runner: ubuntu-24.04-arm
             aqt_host: linux_arm64
             aqt_arch: linux_gcc_arm64
-            multilib: ""
+            extra_pkgs: "llvm"
             experimental: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
@@ -413,7 +418,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            acpica-tools build-essential bzip2 flex bison g++ gcc ${{ matrix.multilib }} \
+            acpica-tools build-essential bzip2 flex bison g++ gcc ${{ matrix.extra_pkgs }} \
             libasound2-dev libcap-dev libcurl4-openssl-dev libdevmapper-dev libegl1-mesa-dev \
             libgl1-mesa-dev libidl-dev liblzf-dev liblzma-dev libogg-dev libopus-dev \
             libpam0g-dev libpng-dev libpulse-dev libsdl2-dev libssl-dev libtpms-dev \
@@ -549,6 +554,7 @@ jobs:
   build-macos:
     name: macOS (${{ matrix.arch }})
     needs: prepare
+    if: github.event_name != 'workflow_dispatch' || inputs.include_macos != false
     continue-on-error: true
     strategy:
       fail-fast: false
