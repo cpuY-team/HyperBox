@@ -1821,7 +1821,14 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
                     const char *pszBoard   = fModernMacOS ? "Mac-7BA5B2D9E42DDD94" : "Mac-2BD1B31983FE1663";
                     const char *pszFamily  = fModernMacOS ? "iMac Pro"             : "MacBook Pro";
                     const char *pszBiosVer = fModernMacOS ? "2020.80.5.0.0"        : "478.0.0.0.0";
-                    if (strSmcProfileDmi.equalsIgnoreCase("MacPro7,1"))
+                    if (strSmcProfileDmi.equalsIgnoreCase("iMacPro1,1"))
+                    {
+                        pszProduct = "iMacPro1,1";
+                        pszBoard   = "Mac-7BA5B2D9E42DDD94";
+                        pszFamily  = "iMac Pro";
+                        pszBiosVer = "2020.80.5.0.0";
+                    }
+                    else if (strSmcProfileDmi.equalsIgnoreCase("MacPro7,1"))
                     {
                         pszProduct = "MacPro7,1";
                         pszBoard   = "Mac-27AD2F918AE68F61";

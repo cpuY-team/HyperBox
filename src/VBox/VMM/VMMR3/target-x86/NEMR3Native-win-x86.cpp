@@ -2312,9 +2312,15 @@ DECLHIDDEN(int) nemR3NativeInitAfterCPUM(PVM pVM)
                                  | RT_BIT_64(WHvX64ExceptionTypeBreakpointTrap)
                                  | RT_BIT_64(WHvX64ExceptionTypeInvalidOpcodeFault);
 
-    /* Intercept #GP to workaround the buggy mesa vmwgfx driver. */
+    /* Intercept #GP to workaround the buggy mesa vmwgfx driver, and also when
+       spoofing a non-AMD (Intel) CPU profile on an AMD/Hygon host so #GP on
+       Intel-specific MSR accesses (such as 64-bit IA32_SYSENTER_EIP in macOS XNU)
+       is emulated cleanly in IEM regardless of the chosen graphics controller. */
     PVMCPU pVCpu = pVM->apCpusR3[0]; /** @todo In theory per vCPU, in practice same for all. */
-    if (pVCpu->nem.s.fTrapXcptGpForLovelyMesaDrv)
+    if (   pVCpu->nem.s.fTrapXcptGpForLovelyMesaDrv
+        || (   (   pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_AMD
+                || pVM->nem.s.enmCpuVendor == CPUMCPUVENDOR_HYGON)
+            && CPUMGetGuestCpuVendor(pVM) != pVM->nem.s.enmCpuVendor))
         Property.ExceptionExitBitmap |= RT_BIT_64(WHvX64ExceptionTypeGeneralProtectionFault);
 
     hrc = WHvSetPartitionProperty(hPartition, WHvPartitionPropertyCodeExceptionExitBitmap, &Property, sizeof(Property));
