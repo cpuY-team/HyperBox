@@ -11,6 +11,11 @@ on:
         description: "Release title (optional)"
         required: false
         default: ""
+      publish:
+        description: "Publish GitHub Pre-Release (set false for CI dry-run)"
+        required: false
+        type: boolean
+        default: true
   push:
     tags:
       - "v*-*"
@@ -125,7 +130,7 @@ jobs:
             tools/win.amd64/yasm
             tools/win.amd64/libxslt
             tools/win.amd64/sdk/wdk
-          key: hyperbox-win-tools-wdk26100-nasm21603-yasm130-v1
+          key: hyperbox-win-tools-wdk26100-nasm21603-yasm-ucrt-v2
 
       - name: Install NASM, YASM, libxslt, and Windows WDK NuGet
         if: steps.cache-tools.outputs.cache-hit != 'true'
@@ -135,14 +140,15 @@ jobs:
           $root = (Get-Location).Path
           New-Item -ItemType Directory -Force -Path "$root\tools\win.amd64\nasm", "$root\tools\win.amd64\yasm", "$root\tools\win.amd64\libxslt", "$root\tools\win.amd64\sdk\wdk" | Out-Null
 
-          Invoke-WebRequest -Uri "https://www.tortall.net/projects/yasm/releases/yasm-1.3.0-win64.exe" -OutFile "$root\tools\win.amd64\yasm\yasm.exe"
-
           $nasmZip = "$env:TEMP\nasm-2.16.03-win64.zip"
           Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip" -OutFile $nasmZip
           Expand-Archive -Path $nasmZip -DestinationPath "$env:TEMP\nasm-extract" -Force
           Copy-Item "$env:TEMP\nasm-extract\nasm-2.16.03\*" "$root\tools\win.amd64\nasm\" -Recurse -Force
 
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-libxslt mingw-w64-ucrt-x86_64-libxml2"
+          # Install UCRT64 YASM + libxslt + libxml2 from MSYS2 (avoids legacy VS2010 MSVCR100.dll 0xc0000135 crash)
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-yasm mingw-w64-ucrt-x86_64-libxslt mingw-w64-ucrt-x86_64-libxml2"
+          Copy-Item "C:\msys64\ucrt64\bin\yasm.exe"     "$root\tools\win.amd64\yasm\"    -Force
+          Copy-Item "C:\msys64\ucrt64\bin\*.dll"        "$root\tools\win.amd64\yasm\"    -Force
           Copy-Item "C:\msys64\ucrt64\bin\xsltproc.exe" "$root\tools\win.amd64\libxslt\" -Force
           Copy-Item "C:\msys64\ucrt64\bin\xmllint.exe"  "$root\tools\win.amd64\libxslt\" -Force
           Copy-Item "C:\msys64\ucrt64\bin\*.dll"        "$root\tools\win.amd64\libxslt\" -Force
@@ -150,6 +156,20 @@ jobs:
           $wdkNupkg = "$env:TEMP\wdk.zip"
           Invoke-WebRequest -Uri "https://www.nuget.org/api/v2/package/Microsoft.Windows.WDK.x64/10.0.26100.6584" -OutFile $wdkNupkg
           Expand-Archive -Path $wdkNupkg -DestinationPath "$root\tools\win.amd64\sdk\wdk" -Force
+
+      - name: Verify Windows build tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
+          & "$root\tools\win.amd64\yasm\yasm.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "yasm.exe failed ($LASTEXITCODE)" }
+          & "$root\tools\win.amd64\nasm\nasm.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "nasm.exe failed ($LASTEXITCODE)" }
+          & "$root\tools\win.amd64\libxslt\xsltproc.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "xsltproc.exe failed ($LASTEXITCODE)" }
+          & "$root\tools\win.amd64\libxslt\xmllint.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "xmllint.exe failed ($LASTEXITCODE)" }
 
       - name: Prepare space-free VS 2022 & unified Windows SDK+WDK tree
         id: envsetup
@@ -338,6 +358,7 @@ jobs:
           Copy-Item "$root\README.md","$root\ROADMAP.md" "$stage\" -Force
           New-Item -ItemType Directory -Force -Path "$stage\docs" | Out-Null
           if (Test-Path "$root\docs\FIRMWARE.md") { Copy-Item "$root\docs\FIRMWARE.md" "$stage\docs\" -Force }
+          if (Test-Path "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md") { Copy-Item "$root\docs\RYZEN-WHPX-OPTIMIZATIONS.md" "$stage\docs\" -Force }
 
           & "$stage\VBoxManage.exe" --version
           $prodName = (Get-Item "$stage\VirtualBox.exe").VersionInfo.ProductName
@@ -365,14 +386,14 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-24.04
+            aqt_host: linux
             aqt_arch: linux_gcc_64
-            qt_subdir: gcc_64
             multilib: "gcc-multilib g++-multilib"
             experimental: false
           - arch: arm64
             runner: ubuntu-24.04-arm
+            aqt_host: linux_arm64
             aqt_arch: linux_gcc_arm64
-            qt_subdir: gcc_arm64
             multilib: ""
             experimental: true
     runs-on: ${{ matrix.runner }}
@@ -405,31 +426,46 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tools/linux.${{ matrix.arch }}/qt
-          key: hyperbox-qt-6.8.3-linux-${{ matrix.arch }}-v1
+          key: hyperbox-qt-6.8.3-linux-${{ matrix.arch }}-v2
 
       - name: Install Qt 6.8.3 via aqtinstall
         if: steps.cache-qt.outputs.cache-hit != 'true'
         run: |
           python3 -m pip install --break-system-packages --upgrade aqtinstall
           mkdir -p "tools/linux.${{ matrix.arch }}/qt"
-          aqt install-qt linux desktop 6.8.3 ${{ matrix.aqt_arch }} -m qtscxml -O "tools/linux.${{ matrix.arch }}/qt"
+          aqt install-qt ${{ matrix.aqt_host }} desktop 6.8.3 ${{ matrix.aqt_arch }} -m qtscxml -O "tools/linux.${{ matrix.arch }}/qt"
 
       - name: Configure & build HyperBox (linux.${{ matrix.arch }})
         run: |
           set -euo pipefail
-          QT_DIR="$PWD/tools/linux.${{ matrix.arch }}/qt/6.8.3/${{ matrix.qt_subdir }}"
+          QT_DIR="$(find "$PWD/tools/linux.${{ matrix.arch }}/qt/6.8.3" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+          if [ -z "$QT_DIR" ] || [ ! -d "$QT_DIR" ]; then
+            echo "ERROR: Qt 6.8.3 directory not found under tools/linux.${{ matrix.arch }}/qt/6.8.3"
+            exit 1
+          fi
+          echo "Using Qt 6.8.3 at: $QT_DIR"
           # VirtualBox configure.py expects standard Qt6Core pkg-config include flags
           if [ -f "$QT_DIR/lib/pkgconfig/Qt6Core.pc" ]; then
             sed -i 's|-I\${includedir}/QtCore -I\${includedir}|-I${includedir} -I${includedir}/QtCore|g' "$QT_DIR/lib/pkgconfig/Qt6Core.pc"
           fi
           export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-          export PATH="$QT_DIR/bin:$PATH"
+          export LD_LIBRARY_PATH="$QT_DIR/lib:${LD_LIBRARY_PATH:-}"
+          export PATH="$QT_DIR/bin:$QT_DIR/libexec:$PATH"
 
           cat > LocalConfig.kmk <<EOF
           VBOX_GCC_WERR                 :=
           VBOX_WITH_HARDENING           :=
           VBOX_WITHOUT_HARDENING        := 1
           VBOX_WITH_ORACLE_QT           :=
+          VBOX_PATH_QT                  := $QT_DIR
+          PATH_SDK_QT6                  := $QT_DIR
+          PATH_SDK_QT6_BIN              := $QT_DIR/bin
+          PATH_SDK_QT6_INC              := $QT_DIR/include
+          PATH_SDK_QT6_LIB              := $QT_DIR/lib
+          PATH_SDK_QT6_LIBEXEC          := $QT_DIR/libexec
+          PATH_TOOL_QT6                 := $QT_DIR
+          PATH_TOOL_QT6_BIN             := $QT_DIR/bin
+          PATH_TOOL_QT6_LIBEXEC         := $QT_DIR/libexec
           VBOX_WITH_DOCS                :=
           VBOX_WITH_TESTCASES           :=
           VBOX_WITH_TESTSUITE           :=
@@ -447,8 +483,7 @@ jobs:
             --disable-gsoap \
             --disable-openwatcom \
             --disable-python_c_api \
-            --disable-libsdl2_ttf \
-            --disable-vmmraw
+            --disable-libsdl2_ttf
 
           source env.sh
           kmk -j"$(nproc)"
@@ -461,7 +496,7 @@ jobs:
           TAG="${{ needs.prepare.outputs.tag }}"
           ARCH="${{ matrix.arch }}"
           BIN_DIR="$PWD/out/linux.${ARCH}/release/bin"
-          QT_DIR="$PWD/tools/linux.${ARCH}/qt/6.8.3/${{ matrix.qt_subdir }}"
+          QT_DIR="$(find "$PWD/tools/linux.${ARCH}/qt/6.8.3" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
           mkdir -p dist
 
           # 1) Official VirtualBox-style .run installer if generated by `kmk packing`
@@ -479,6 +514,7 @@ jobs:
           cp -a "$QT_DIR/plugins"/{platforms,xcbglintegrations,wayland-shell-integration,wayland-graphics-integration-client,imageformats,iconengines,styles,tls} "$STAGE/qt-plugins/" 2>/dev/null || true
           cp README.md ROADMAP.md "$STAGE/"
           [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
+          [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
 
           cat > "$STAGE/hyperbox.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -506,7 +542,7 @@ jobs:
           retention-days: 7
 
   # ============================================================================
-  # 3. macOS (darwin.arm64 Apple Silicon & darwin.amd64 Intel — .dmg)
+  # 3. macOS (darwin.arm64 Apple Silicon — .dmg)
   # ============================================================================
   build-macos:
     name: macOS (${{ matrix.arch }})
@@ -517,9 +553,7 @@ jobs:
       matrix:
         include:
           - arch: arm64
-            runner: macos-14
-          - arch: amd64
-            runner: macos-15-intel
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
@@ -533,31 +567,24 @@ jobs:
         run: git submodule update --init --depth 1 kBuild
 
       - name: Install macOS build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew install acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config sdl2 yasm
-
-      - name: Cache Qt 6.8.3 (macOS universal)
-        id: cache-qt
-        uses: actions/cache@v4
-        with:
-          path: tools/darwin.${{ matrix.arch }}/qt
-          key: hyperbox-qt-6.8.3-darwin-${{ matrix.arch }}-v1
-
-      - name: Install Qt 6.8.3 via aqtinstall
-        if: steps.cache-qt.outputs.cache-hit != 'true'
-        run: |
-          python3 -m pip install --break-system-packages --upgrade aqtinstall
-          mkdir -p "tools/darwin.${{ matrix.arch }}/qt"
-          aqt install-qt mac desktop 6.8.3 clang_64 -m qtscxml -O "tools/darwin.${{ matrix.arch }}/qt"
+          brew install acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm
 
       - name: Configure & build HyperBox (darwin.${{ matrix.arch }})
         run: |
           set -euo pipefail
           ARCH="${{ matrix.arch }}"
-          QT_DIR="$PWD/tools/darwin.${ARCH}/qt/6.8.3/macos"
           BREW_PREFIX="$(brew --prefix)"
-          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
-          export PATH="$QT_DIR/bin:$BREW_PREFIX/bin:$PATH"
+          QT_DIR="$(brew --prefix qt)"
+          QT_LIBEXEC="$QT_DIR/share/qt/libexec"
+          [ -d "$QT_DIR/libexec" ] && QT_LIBEXEC="$QT_DIR/libexec"
+          echo "Using Homebrew Qt6 at: $QT_DIR (libexec: $QT_LIBEXEC)"
+
+          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/opt/openssl@3/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$QT_DIR/bin:$QT_LIBEXEC:$BREW_PREFIX/bin:$PATH"
 
           cat > LocalConfig.kmk <<EOF
           VBOX_GCC_WERR                                :=
@@ -575,7 +602,13 @@ jobs:
           VBOX_WITH_WEBSERVICES                        :=
           VBOX_PATH_QT                                 := $QT_DIR
           PATH_SDK_QT6                                 := $QT_DIR
+          PATH_SDK_QT6_BIN                             := $QT_DIR/bin
+          PATH_SDK_QT6_INC                             := $QT_DIR/include
+          PATH_SDK_QT6_LIB                             := $QT_DIR/lib
+          PATH_SDK_QT6_LIBEXEC                         := $QT_LIBEXEC
           PATH_TOOL_QT6                                := $QT_DIR
+          PATH_TOOL_QT6_BIN                            := $QT_DIR/bin
+          PATH_TOOL_QT6_LIBEXEC                        := $QT_LIBEXEC
           EOF
 
           python3 configure.py \
@@ -587,7 +620,7 @@ jobs:
             --disable-openwatcom \
             --disable-python_c_api \
             --disable-libsdl2_ttf \
-            --with-openssl-dir="$BREW_PREFIX/opt/openssl@3"
+            --with-openssl-path="$BREW_PREFIX/opt/openssl@3"
 
           source env.sh
           kmk -j"$(sysctl -n hw.ncpu)"
@@ -615,6 +648,7 @@ jobs:
             fi
             cp README.md ROADMAP.md "$STAGE/"
             [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
+            [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
             hdiutil create -volname "HyperBox ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
           fi
           ls -lh "dist/HyperBox-${TAG}-OSX_${ARCH}.dmg"
@@ -633,7 +667,7 @@ jobs:
   publish-prerelease:
     name: Publish GitHub Pre-Release
     needs: [prepare, build-win-amd64, build-linux, build-macos]
-    if: always() && needs.prepare.result == 'success' && (needs.build-win-amd64.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
+    if: always() && (github.event_name != 'workflow_dispatch' || inputs.publish != false) && needs.prepare.result == 'success' && (needs.build-win-amd64.result == 'success' || needs.build-linux.result == 'success' || needs.build-macos.result == 'success')
     runs-on: ubuntu-24.04
     steps:
       - name: Download all platform artifacts
