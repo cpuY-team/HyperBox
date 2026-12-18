@@ -42,15 +42,19 @@ Added to `include/VBox/ostypes.h`, `src/VBox/Main/src-all/Global.cpp`, and `UIIc
 
 ### Automatic macOS Platform Fixes (`ConsoleImplConfigX86.cpp` & `CPUMR3CpuId-x86.cpp`)
 1. **Automatic Intel CPU Profile on AMD Hosts**:
-   - When launching a macOS guest on an AMD CPU (e.g. Ryzen 5000–9000) without an explicit `--cpu-profile`, HyperBox automatically selects **`Intel Core i7-6700K`** (Skylake — AVX2/FMA/BMI1/BMI2/MOVBE/SMEP, supported through macOS 15 Sequoia) for macOS 10.11–15, or `Intel Xeon X5482 3.20GHz` for legacy 10.6–10.9.
+   - When launching a macOS guest on an AMD CPU (e.g. Ryzen 5000–9000) without an explicit `--cpu-profile`, HyperBox automatically selects **`Intel Core i7-6700K`** (Skylake — AVX2/FMA/BMI1/BMI2/MOVBE/SMEP, supported through macOS 15 Sequoia) for generic 64-bit `MacOS_64` and macOS 10.10–15, or `Intel Xeon X5482 3.20GHz` for legacy 32-bit `MacOS` and 10.6–10.9.
    - Opt-out anytime via `VBoxManage setextradata "<VM>" "VBoxInternal2/MacOSAutoCpuProfile" "0"` or `--cpu-profile`.
-2. **Synthesized Intel `CPUID 0x15` & `CPUID 0x16` Frequency Leaves**:
+2. **AMD WHPX (NEM) 64-bit `SYSENTER` MSR & Long-Mode `SYSENTER`/`SYSEXIT` Fix (`NEMR3Native-win-x86.cpp`)**:
+   - On AMD/Hygon hosts under Windows Hypervisor Platform (WHPX/SVM), Hyper-V rejects 64-bit `WHvX64RegisterSysenterEip` / `WHvX64RegisterSysenterEsp` values (`> 0xFFFFFFFF`, such as macOS XNU's `hi64_sysenter` = `0xfffffd0000094690`) with `ERROR_HV_INVALID_PARAMETER` (Guru Meditation `-225 / VERR_INTERNAL_ERROR`), and AMD hardware raises `#UD` on long-mode `SYSENTER`/`SYSEXIT` executed by Intel-profile guests.
+   - HyperBox masks `SYSENTER_EIP`/`SYSENTER_ESP` to 32-bit when syncing into WHPX on AMD/Hygon hosts while preserving the full 64-bit values in `CPUMCTX` and emulating long-mode `SYSENTER` (`0f 34`) / `SYSEXIT` (`0f 35`) `#UD` exits via IEM — matching VirtualBox's existing ring-0 SVM behavior (`fEmulateLongModeSysEnterExit`).
+   - Live-verified booting **macOS High Sierra 10.13.6** (`Darwin Kernel 17.7.0`, APFS, `BaseSystem.dmg`, `launchd`, `WindowServer`) on Windows 11 x64 + AMD Ryzen 9 5950X (WHPX/NEM) with zero Guru Meditations *(only tested on Windows)*.
+3. **Synthesized Intel `CPUID 0x15` & `CPUID 0x16` Frequency Leaves**:
    - Stock VirtualBox zeroed `CPUID 0x15` (TSC / Core Crystal Clock) and `CPUID 0x16` (Processor Base/Max/Bus Frequency), causing XNU `tsc_init` / `lapic_init` panics or clock drift on Skylake+ profiles and AMD hosts.
    - HyperBox enables `/CPUM/SynthesizeTscFreqLeaves` for macOS guests and synthesizes exact values from `TMCpuTicksPerSecond(pVM)` using Intel's standard 24 MHz core crystal clock and 100 MHz bus reference in `cpumR3CpuIdRing3InitDone()`.
-3. **Clean Apple SMBIOS / DMI & 1080p EFI GOP Defaults**:
+4. **Clean Apple SMBIOS / DMI & 1080p EFI GOP Defaults**:
    - Passes host DMI (`DmiUseHostInfo=1`) only on real Apple hardware; on non-Apple Windows/Linux PCs, applies clean Apple SMBIOS defaults (`iMacPro1,1` / `Mac-7BA5B2D9E42DDD94` for macOS 10.14–15, `MacBookPro11,3` for 10.6–10.13) and defaults EFI GOP resolution to **`1920x1080`**.
    - Every SMBIOS field remains 100% overridable via standard `VBoxInternal/Devices/efi/0/Config/Dmi*` extradata.
-4. **Apple SMC Spoofing (`DevSmc.cpp` & `ConsoleImplConfigX86.cpp`)**:
+5. **Apple SMC Spoofing (`DevSmc.cpp` & `ConsoleImplConfigX86.cpp`)**:
    - Fixed two upstream `DevSmc` bugs: `smcKeyGetByIndex()` off-by-2 enumeration offset (which leaked non-enum `OSK0`/`OSK1` and dropped the last two keys) and stubbed `smcKeyPutPrepare()` / `smcKeyPutValue()` (`SMC_CMD_PUT_KEY` writes now actually dispatch key putters).
    - Expanded Apple SMC 2.x keyset to **26 sorted enumerated keys** (`#KEY`, `$Adr`, `$Num`, `ACIN`, `BATP`, `BEMB`, `BNum`, `EPCI`, `FNum`, `LKSB`, `MSDW`, `MSFW`, `MSLD`, `MSPS`, `MSSD`, `MSSP`, `MSTf`, `NATJ`, `NATi`, `NTOK`, `RBr `, `REV `, `RPlt`, `RVBF`, `RVUF`, `TC0P`) plus `OSK0`/`OSK1`.
    - Built-in **SMC + SMBIOS synchronized spoofing profiles** via `VBoxInternal2/SmcProfile`:

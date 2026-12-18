@@ -708,7 +708,6 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             InsertConfigInteger(pCPUM, "SynthesizeTscFreqLeaves", true);
 
             bool const fLegacyMacOS =    osTypeId == GUEST_OS_ID_STR_X86("MacOS")
-                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS")
                                       || osTypeId == GUEST_OS_ID_STR_X86("MacOS106")
                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS106")
                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS107")
