@@ -2283,26 +2283,42 @@ class ToolCheck(CheckBase):
             sPath = self.sRootPath;
         else:
             asPath = [ '/Library/Developer/CommandLineTools/SDKs' ];
+            try:
+                oProc = subprocess.run([ 'xcode-select', '-p' ], capture_output = True, check = False, universal_newlines = True);
+                if oProc.returncode == 0:
+                    sDevDir = oProc.stdout.strip();
+                    if sDevDir:
+                        asPath.append(os.path.join(sDevDir, 'Platforms', 'MacOSX.platform', 'Developer', 'SDKs'));
+            except subprocess.SubprocessError:
+                pass;
+
             oPattern = re.compile(r'MacOSX(\d+)\.(\d+)\.sdk');
             tupleVer = None;
             for sCurPath in asPath:
-                if not sCurPath:
+                if not sCurPath or not isDir(sCurPath):
                     continue;
                 try:
                     # Check for an SDK which is not too old.
                     for sCurDir in os.listdir(sCurPath):
-                        if oPattern.match(sCurDir):
-                            tupleCur = tuple(map(int, oPattern.match(sCurDir).groups()));
+                        oMatch = oPattern.match(sCurDir);
+                        if oMatch:
+                            tupleCur = tuple(map(int, oMatch.groups()));
                             if tupleCur:
                                 # Set as a baseline for the host; for macOS guests we at least need 10.4.4 (on Intel/x86).
                                 # Choose the oldest SDK we find to provide maximum compatibility.
-                                if not tupleVer:
+                                if not tupleVer or tupleVer > tupleCur:
                                     tupleVer = tupleCur;
-                                elif tupleVer > tupleCur:
-                                    tupleVer = tupleCur;
-                                sPath = os.path.join(sCurPath, sCurDir);
-                except FileNotFoundError as ex:
-                    self.printError(f'{ex}');
+                                    sPath = os.path.join(sCurPath, sCurDir);
+                except OSError as ex:
+                    self.printVerbose(1, f'Skipping SDK path {sCurPath}: {ex}');
+
+            if not sPath:
+                try:
+                    oProc = subprocess.run([ 'xcrun', '--show-sdk-path' ], capture_output = True, check = False, universal_newlines = True);
+                    if oProc.returncode == 0 and oProc.stdout.strip():
+                        sPath = oProc.stdout.strip();
+                except subprocess.SubprocessError:
+                    pass;
 
             if tupleVer:
                 if tupleVer < (10, 4):
@@ -2964,16 +2980,20 @@ int main()
                 asPathsToCheck.extend([ oProc.stdout.strip() ]);
         except subprocess.SubprocessError:
             pass;
+        asPathsToCheck.append('/Library/Developer/CommandLineTools');
 
         fRc = False;
 
         for sPathCur in asPathsToCheck:
             if isDir(sPathCur):
-                sPathClang = os.path.join(sPathCur, 'usr/bin/clang');
-                self.printVerbose(1, f"Checking for CommandLineTools at '{sPathCur}'");
-                if isFile(sPathClang):
-                    self.printVerbose(1, f"Found CommandLineTools at '{sPathCur}'");
-                    fRc = True;
+                self.printVerbose(1, f"Checking for Xcode / CommandLineTools at '{sPathCur}'");
+                for sClangRel in ( 'usr/bin/clang', 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang' ):
+                    sPathClang = os.path.join(sPathCur, sClangRel);
+                    if isFile(sPathClang):
+                        self.printVerbose(1, f"Found clang at '{sPathClang}'");
+                        fRc = True;
+                        break;
+                if fRc:
                     break;
 
         if fRc:

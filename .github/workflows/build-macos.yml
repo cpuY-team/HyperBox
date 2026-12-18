@@ -1,0 +1,163 @@
+name: Build HyperBox macOS (arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: "GitHub-hosted macOS arm64 runner label"
+        required: false
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
+      release_tag:
+        description: "Optional existing GitHub Release tag to attach the .dmg to (leave blank to upload artifact only)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos-arm64:
+    name: macOS (arm64 - ${{ inputs.macos_runner || 'macos-15' }})
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout HyperBox
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Initialize kBuild submodule
+        run: git submodule update --init --depth 1 kBuild
+
+      - name: Compute package tag
+        id: meta
+        run: |
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            SHORT_SHA="$(git rev-parse --short HEAD)"
+            DATE_STR="$(date -u +%Y%m%d)"
+            TAG="prerelease-${DATE_STR}-${SHORT_SHA}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Tag=${TAG}"
+
+      - name: Install macOS build dependencies
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          brew install --overwrite acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm || true
+          for pkg in acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm; do
+            brew list --versions "$pkg" >/dev/null || brew install --overwrite "$pkg"
+          done
+
+      - name: Configure & build HyperBox (darwin.arm64)
+        run: |
+          set -euo pipefail
+          BREW_PREFIX="$(brew --prefix)"
+          QT_DIR="$(brew --prefix qt)"
+          QT_LIBEXEC="$QT_DIR/share/qt/libexec"
+          [ -d "$QT_DIR/libexec" ] && QT_LIBEXEC="$QT_DIR/libexec"
+          MACOS_SDK="$(xcrun --show-sdk-path)"
+          echo "Using Homebrew Qt6 at: $QT_DIR (libexec: $QT_LIBEXEC)"
+          echo "Using macOS SDK at: $MACOS_SDK"
+
+          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/opt/openssl@3/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PATH="$QT_DIR/bin:$QT_LIBEXEC:$BREW_PREFIX/bin:$PATH"
+
+          cat > LocalConfig.kmk <<EOF
+          VBOX_GCC_WERR                                :=
+          VBOX_WITH_HARDENING                          :=
+          VBOX_WITHOUT_HARDENING                       := 1
+          VBOX_WITH_ORACLE_QT                          :=
+          VBOX_SIGNING_MODE                            :=
+          VBOX_WITH_DARWIN_R0_DARWIN_IMAGE_VERIFICATION :=
+          VBOX_WITH_DOCS                               :=
+          VBOX_WITH_TESTCASES                          :=
+          VBOX_WITH_TESTSUITE                          :=
+          VBOX_WITH_VALIDATIONKIT                      :=
+          VBOX_WITH_ADDITIONS                          :=
+          VBOX_WITH_UNATTENDED                         :=
+          VBOX_WITH_WEBSERVICES                        :=
+          VBOX_PATH_QT                                 := $QT_DIR
+          PATH_SDK_QT6                                 := $QT_DIR
+          PATH_SDK_QT6_BIN                             := $QT_DIR/bin
+          PATH_SDK_QT6_INC                             := $QT_DIR/include
+          PATH_SDK_QT6_LIB                             := $QT_DIR/lib
+          PATH_SDK_QT6_LIBEXEC                         := $QT_LIBEXEC
+          PATH_TOOL_QT6                                := $QT_DIR
+          PATH_TOOL_QT6_BIN                            := $QT_DIR/bin
+          PATH_TOOL_QT6_LIBEXEC                        := $QT_LIBEXEC
+          EOF
+
+          python3 configure.py \
+            --with-kbuild-path="$PWD/kBuild/kBuild" \
+            --disable-hardening \
+            --disable-java \
+            --disable-docs \
+            --disable-gsoap \
+            --disable-openwatcom \
+            --disable-python_c_api \
+            --disable-libsdl2_ttf \
+            --with-qt-path="$QT_DIR" \
+            --with-macossdk-path="$MACOS_SDK" \
+            --with-openssl-path="$BREW_PREFIX/opt/openssl@3"
+
+          source env.sh
+          kmk -j"$(sysctl -n hw.ncpu)"
+          kmk -j"$(sysctl -n hw.ncpu)" packing || echo "Note: native kmk packing (.dmg) skipped; building DMG from dist/bin."
+
+      - name: Package macOS arm64 (.dmg)
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          DIST_DIR="$PWD/out/darwin.arm64/release/dist"
+          BIN_DIR="$PWD/out/darwin.arm64/release/bin"
+          mkdir -p dist
+
+          DMG_FILE="$(find "$DIST_DIR" "$BIN_DIR" -maxdepth 2 -name '*.dmg' 2>/dev/null | head -n 1 || true)"
+          if [ -n "$DMG_FILE" ] && [ -f "$DMG_FILE" ]; then
+            cp "$DMG_FILE" "dist/HyperBox-${TAG}-OSX_arm64.dmg"
+          else
+            STAGE="$PWD/dist/HyperBox-${TAG}-OSX_arm64"
+            mkdir -p "$STAGE/docs"
+            if [ -d "$DIST_DIR/VirtualBox.app" ]; then
+              cp -a "$DIST_DIR/VirtualBox.app" "$STAGE/HyperBox.app"
+            else
+              cp -a "$BIN_DIR/." "$STAGE/"
+            fi
+            cp README.md ROADMAP.md "$STAGE/"
+            [ -f docs/FIRMWARE.md ] && cp docs/FIRMWARE.md "$STAGE/docs/"
+            [ -f docs/RYZEN-WHPX-OPTIMIZATIONS.md ] && cp docs/RYZEN-WHPX-OPTIMIZATIONS.md "$STAGE/docs/"
+            [ -f docs/MACOS-USB3.md ] && cp docs/MACOS-USB3.md "$STAGE/docs/"
+            hdiutil create -volname "HyperBox ${TAG}" -srcfolder "$STAGE" -ov -format UDZO "dist/HyperBox-${TAG}-OSX_arm64.dmg"
+          fi
+          ls -lh "dist/HyperBox-${TAG}-OSX_arm64.dmg"
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist-macos-arm64
+          path: dist/HyperBox-*-OSX_arm64.dmg
+          retention-days: 7
+
+      - name: Attach DMG to existing GitHub Release (if release_tag specified)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          gh release upload "$TAG" "dist/HyperBox-${TAG}-OSX_arm64.dmg" --clobber
