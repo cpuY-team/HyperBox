@@ -318,7 +318,7 @@ HRESULT USBController::getUSBStandard(USHORT *aUSBStandard)
             *aUSBStandard = 0x0200;
             break;
         case USBControllerType_XHCI:
-            *aUSBStandard = 0x0200;
+            *aUSBStandard = 0x0300;
             break;
         default:
             AssertMsgFailedReturn(("Invalid controller type %d\n", m->bd->enmType),

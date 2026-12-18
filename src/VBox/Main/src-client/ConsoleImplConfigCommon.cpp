@@ -4179,6 +4179,14 @@ int Console::i_configUsb(ComPtr<IMachine> pMachine, BusAssignmentManager *pBusMg
                 InsertConfigNode(pDevices, "usb-xhci", &pDev);
                 InsertConfigNode(pDev,     "0", &pInst);
                 InsertConfigNode(pInst,    "Config", &pCfg);
+                ComPtr<IVirtualBox> pVBox;
+                if (SUCCEEDED(pMachine->COMGETTER(Parent)(pVBox.asOutParam())) && pVBox.isNotNull())
+                {
+                    Utf8Str strXhciChip;
+                    GetExtraDataBoth(pVBox, pMachine, "VBoxInternal2/XhciChipType", &strXhciChip);
+                    if (strXhciChip.isNotEmpty())
+                        InsertConfigString(pCfg, "ChipType", strXhciChip);
+                }
                 InsertConfigInteger(pInst, "Trusted", 1); /* boolean */
                 hrc = pBusMgr->assignPCIDevice("usb-xhci", pInst);                  H();
 

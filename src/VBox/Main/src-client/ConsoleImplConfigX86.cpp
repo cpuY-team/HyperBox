@@ -57,9 +57,7 @@
 #include <iprt/path.h>
 #include <iprt/string.h>
 #include <iprt/system.h>
-#if 0 /* enable to play with lots of memory. */
-# include <iprt/env.h>
-#endif
+#include <iprt/env.h>
 #include <iprt/stream.h>
 
 #include <iprt/http.h>
@@ -114,6 +112,17 @@ static int getSmcDeviceKey(IVirtualBox *pVirtualBox, IMachine *pMachine, Utf8Str
     GetExtraDataBoth(pVirtualBox, pMachine, "VBoxInternal2/SmcDeviceKey", pStrKey);
     if (pStrKey->isNotEmpty())
         return VINF_SUCCESS;
+
+    /*
+     * Optional HyperBox environment variable fallback so users on non-Apple hosts
+     * can configure the SMC OSK once without repeating per-VM extradata.
+     */
+    const char *pszEnvOsk = RTEnvGet("HYPERBOX_MACOS_OSK");
+    if (pszEnvOsk && *pszEnvOsk)
+    {
+        *pStrKey = pszEnvOsk;
+        return VINF_SUCCESS;
+    }
 
 #ifdef RT_OS_DARWIN
 
@@ -691,29 +700,47 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             LogRel(("Using MWAIT extensions\n"));
             InsertConfigInteger(pIsaExts, "MWaitExtensions", true);
 
-            /* Fake the CPU family/model so the guest works.  This is partly
-               because older mac releases really doesn't work on newer cpus,
-               and partly because mac os x expects more from systems with newer
-               cpus (MSRs, power features, whatever). */
+            /*
+             * Synthesize Intel CPUID leaves 0x15 (TSC / Core Crystal Clock) and 0x16
+             * (Processor/Bus Frequency) so modern macOS XNU tsc_init/lapic_init
+             * succeeds cleanly on Skylake+ profiles and AMD hosts.
+             */
+            InsertConfigInteger(pCPUM, "SynthesizeTscFreqLeaves", true);
+
+            bool const fLegacyMacOS =    osTypeId == GUEST_OS_ID_STR_X86("MacOS")
+                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS")
+                                      || osTypeId == GUEST_OS_ID_STR_X86("MacOS106")
+                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS106")
+                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS107")
+                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS108")
+                                      || osTypeId == GUEST_OS_ID_STR_X64("MacOS109");
+
+            /*
+             * macOS x86_64 kernels reject non-Intel CPUID vendors (e.g. AuthenticAMD
+             * on AMD Ryzen hosts). Automatically select a macOS-compatible Intel CPU
+             * profile when the user hasn't picked one explicitly (opt-out via
+             * VBoxInternal2/MacOSAutoCpuProfile=0).
+             */
+            Utf8Str strAutoCpuProfile;
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/MacOSAutoCpuProfile", &strAutoCpuProfile);
+            bool const fAutoCpuProfile = strAutoCpuProfile.isEmpty() || strAutoCpuProfile != "0";
+            if (   fAutoCpuProfile
+                && (bstrCpuProfile.isEmpty() || bstrCpuProfile.equals("host"))
+                && ASMIsAmdCpu())
+            {
+                const char *pszMacCpuProfile = fLegacyMacOS
+                                             ? "Intel Xeon X5482 3.20GHz"
+                                             : "Intel Core i7-6700K";
+                bstrCpuProfile = pszMacCpuProfile;
+                LogRel(("HyperBox macOS: AMD host detected, auto-selecting Intel CPU profile '%s' "
+                        "(override with --cpu-profile or VBoxInternal2/MacOSAutoCpuProfile=0)\n",
+                        pszMacCpuProfile));
+            }
+
+            /* Fake the CPU family/model so older Mac OS X releases work on newer Intel CPUs. */
             uint32_t uMaxIntelFamilyModelStep = UINT32_MAX;
-            if (   osTypeId == GUEST_OS_ID_STR_X86("MacOS")
-                || osTypeId == GUEST_OS_ID_STR_X64("MacOS"))
-                uMaxIntelFamilyModelStep = RT_MAKE_U32_FROM_U8(1, 23, 6, 0); /* Penryn / X5482. */
-            else if (   osTypeId == GUEST_OS_ID_STR_X86("MacOS106")
-                     || osTypeId == GUEST_OS_ID_STR_X64("MacOS106"))
+            if (fLegacyMacOS)
                 uMaxIntelFamilyModelStep = RT_MAKE_U32_FROM_U8(1, 23, 6, 0); /* Penryn / X5482 */
-            else if (   osTypeId == GUEST_OS_ID_STR_X86("MacOS107")
-                     || osTypeId == GUEST_OS_ID_STR_X64("MacOS107"))
-                uMaxIntelFamilyModelStep = RT_MAKE_U32_FROM_U8(1, 23, 6, 0); /* Penryn / X5482 */ /** @todo figure out
-                                                                                what is required here. */
-            else if (   osTypeId == GUEST_OS_ID_STR_X86("MacOS108")
-                     || osTypeId == GUEST_OS_ID_STR_X64("MacOS108"))
-                uMaxIntelFamilyModelStep = RT_MAKE_U32_FROM_U8(1, 23, 6, 0); /* Penryn / X5482 */ /** @todo figure out
-                                                                                what is required here. */
-            else if (   osTypeId == GUEST_OS_ID_STR_X86("MacOS109")
-                     || osTypeId == GUEST_OS_ID_STR_X64("MacOS109"))
-                uMaxIntelFamilyModelStep = RT_MAKE_U32_FROM_U8(1, 23, 6, 0); /* Penryn / X5482 */ /** @todo figure
-                                                                                out what is required here. */
             if (uMaxIntelFamilyModelStep != UINT32_MAX)
                 InsertConfigInteger(pCPUM, "MaxIntelFamilyModelStep", uMaxIntelFamilyModelStep);
         }
@@ -1294,7 +1321,12 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             AssertRCReturn(vrc, vrc);
 
             if (!fGetKeyFromRealSMC)
+            {
+                if (strKey.isEmpty())
+                    LogRel(("HyperBox macOS: No SMC DeviceKey configured (set VBoxInternal2/SmcDeviceKey "
+                            "or HYPERBOX_MACOS_OSK if guest AppleSMC requires an OSK)\n"));
                 InsertConfigString(pCfg,   "DeviceKey", strKey);
+            }
             InsertConfigInteger(pCfg,  "GetKeyFromRealSMC", fGetKeyFromRealSMC);
         }
 
@@ -1712,11 +1744,51 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             if (!strResolution.isEmpty())
                 InsertConfigString(pCfg,   "GraphicsResolution", strResolution);
 
-            /* For OS X guests we'll force passing host's DMI info to the guest */
+            /* For OS X / macOS guests: pass host DMI only on real Apple hardware;
+             * on non-Apple PCs provide modern Apple SMBIOS defaults (all overridable via extradata). */
             if (fOsXGuest)
             {
-                InsertConfigInteger(pCfg, "DmiUseHostInfo", 1);
+                bool const fModernMacOS =    osTypeId == GUEST_OS_ID_STR_X64("MacOS1014")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS1015")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS11")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS12")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS13")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS14")
+                                          || osTypeId == GUEST_OS_ID_STR_X64("MacOS15");
+
+                if (fModernMacOS && strResolution.isEmpty() && u32GraphicsMode == UINT32_MAX)
+                    InsertConfigString(pCfg, "GraphicsResolution", "1920x1080");
+
+                bool fIsAppleHost = false;
+#ifdef RT_OS_DARWIN
+                fIsAppleHost = true;
+#else
+                char szHostMfg[128];
+                szHostMfg[0] = '\0';
+                RTSystemQueryDmiString(RTSYSDMISTR_MANUFACTURER, szHostMfg, sizeof(szHostMfg));
+                if (   !strcmp(szHostMfg, "Apple Inc.")
+                    || !strcmp(szHostMfg, "Apple Computer, Inc."))
+                    fIsAppleHost = true;
+#endif
                 InsertConfigInteger(pCfg, "DmiExposeMemoryTable", 1);
+                if (fIsAppleHost)
+                    InsertConfigInteger(pCfg, "DmiUseHostInfo", 1);
+                else
+                {
+                    const char *pszProduct = fModernMacOS ? "iMacPro1,1"          : "MacBookPro11,3";
+                    const char *pszBoard   = fModernMacOS ? "Mac-7BA5B2D9E42DDD94": "Mac-2BD1B31983FE1663";
+                    const char *pszFamily  = fModernMacOS ? "iMac Pro"            : "MacBook Pro";
+                    InsertConfigString(pCfg, "DmiBIOSVendor",    "Apple Inc.");
+                    InsertConfigString(pCfg, "DmiBIOSVersion",   fModernMacOS ? "2020.80.5.0.0" : "478.0.0.0.0");
+                    InsertConfigString(pCfg, "DmiSystemVendor",  "Apple Inc.");
+                    InsertConfigString(pCfg, "DmiSystemProduct", pszProduct);
+                    InsertConfigString(pCfg, "DmiSystemVersion", "1.0");
+                    InsertConfigString(pCfg, "DmiSystemFamily",  pszFamily);
+                    InsertConfigString(pCfg, "DmiBoardVendor",   "Apple Inc.");
+                    InsertConfigString(pCfg, "DmiBoardProduct",  pszBoard);
+                    LogRel(("HyperBox macOS: Applied Apple SMBIOS defaults (Product=%s, Board=%s)\n",
+                            pszProduct, pszBoard));
+                }
             }
 
 #if defined(VBOX_WITH_TPM)
