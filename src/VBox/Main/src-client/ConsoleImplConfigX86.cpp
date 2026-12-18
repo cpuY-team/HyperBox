@@ -1315,6 +1315,45 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
             InsertConfigInteger(pInst, "Trusted",   1); /* boolean */
             InsertConfigNode(pInst,    "Config", &pCfg);
 
+            bool const fModernMacSmc =    osTypeId == GUEST_OS_ID_STR_X64("MacOS1014")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS1015")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS11")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS12")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS13")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS14")
+                                       || osTypeId == GUEST_OS_ID_STR_X64("MacOS15");
+
+            Utf8Str strSmcProfile;
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcProfile", &strSmcProfile);
+            if (strSmcProfile.isEmpty())
+                strSmcProfile = fModernMacSmc ? "iMacPro1,1" : "MacBookPro11,3";
+            InsertConfigString(pCfg, "Profile", strSmcProfile);
+
+            Utf8Str strSmcOpt;
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcRevision", &strSmcOpt);
+            if (strSmcOpt.isNotEmpty())
+                InsertConfigString(pCfg, "Revision", strSmcOpt);
+
+            strSmcOpt.setNull();
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcBranch", &strSmcOpt);
+            if (strSmcOpt.isNotEmpty())
+                InsertConfigString(pCfg, "Branch", strSmcOpt);
+
+            strSmcOpt.setNull();
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcPlatform", &strSmcOpt);
+            if (strSmcOpt.isNotEmpty())
+                InsertConfigString(pCfg, "Platform", strSmcOpt);
+
+            strSmcOpt.setNull();
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcBatteryCount", &strSmcOpt);
+            if (strSmcOpt.isNotEmpty())
+                InsertConfigInteger(pCfg, "BatteryCount", strSmcOpt.toUInt32());
+
+            strSmcOpt.setNull();
+            GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcCpuTempC", &strSmcOpt);
+            if (strSmcOpt.isNotEmpty())
+                InsertConfigInteger(pCfg, "CpuTempC", strSmcOpt.toUInt32());
+
             bool fGetKeyFromRealSMC;
             Utf8Str strKey;
             vrc = getSmcDeviceKey(virtualBox, pMachine, &strKey, &fGetKeyFromRealSMC);
@@ -1775,11 +1814,42 @@ int Console::i_configConstructorX86(PUVM pUVM, PVM pVM, PCVMMR3VTABLE pVMM, Auto
                     InsertConfigInteger(pCfg, "DmiUseHostInfo", 1);
                 else
                 {
-                    const char *pszProduct = fModernMacOS ? "iMacPro1,1"          : "MacBookPro11,3";
-                    const char *pszBoard   = fModernMacOS ? "Mac-7BA5B2D9E42DDD94": "Mac-2BD1B31983FE1663";
-                    const char *pszFamily  = fModernMacOS ? "iMac Pro"            : "MacBook Pro";
+                    Utf8Str strSmcProfileDmi;
+                    GetExtraDataBoth(virtualBox, pMachine, "VBoxInternal2/SmcProfile", &strSmcProfileDmi);
+                    const char *pszProduct = fModernMacOS ? "iMacPro1,1"           : "MacBookPro11,3";
+                    const char *pszBoard   = fModernMacOS ? "Mac-7BA5B2D9E42DDD94" : "Mac-2BD1B31983FE1663";
+                    const char *pszFamily  = fModernMacOS ? "iMac Pro"             : "MacBook Pro";
+                    const char *pszBiosVer = fModernMacOS ? "2020.80.5.0.0"        : "478.0.0.0.0";
+                    if (strSmcProfileDmi.equalsIgnoreCase("MacPro7,1"))
+                    {
+                        pszProduct = "MacPro7,1";
+                        pszBoard   = "Mac-27AD2F918AE68F61";
+                        pszFamily  = "Mac Pro";
+                        pszBiosVer = "2020.80.5.0.0";
+                    }
+                    else if (strSmcProfileDmi.equalsIgnoreCase("iMac20,1"))
+                    {
+                        pszProduct = "iMac20,1";
+                        pszBoard   = "Mac-CFF7D910A743CAAF";
+                        pszFamily  = "iMac";
+                        pszBiosVer = "2020.80.5.0.0";
+                    }
+                    else if (strSmcProfileDmi.equalsIgnoreCase("MacBookPro16,1"))
+                    {
+                        pszProduct = "MacBookPro16,1";
+                        pszBoard   = "Mac-E1008331FDC96864";
+                        pszFamily  = "MacBook Pro";
+                        pszBiosVer = "2020.80.5.0.0";
+                    }
+                    else if (strSmcProfileDmi.equalsIgnoreCase("MacBookPro11,3"))
+                    {
+                        pszProduct = "MacBookPro11,3";
+                        pszBoard   = "Mac-2BD1B31983FE1663";
+                        pszFamily  = "MacBook Pro";
+                        pszBiosVer = "478.0.0.0.0";
+                    }
                     InsertConfigString(pCfg, "DmiBIOSVendor",    "Apple Inc.");
-                    InsertConfigString(pCfg, "DmiBIOSVersion",   fModernMacOS ? "2020.80.5.0.0" : "478.0.0.0.0");
+                    InsertConfigString(pCfg, "DmiBIOSVersion",   pszBiosVer);
                     InsertConfigString(pCfg, "DmiSystemVendor",  "Apple Inc.");
                     InsertConfigString(pCfg, "DmiSystemProduct", pszProduct);
                     InsertConfigString(pCfg, "DmiSystemVersion", "1.0");

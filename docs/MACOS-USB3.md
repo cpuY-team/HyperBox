@@ -50,5 +50,25 @@ Added to `include/VBox/ostypes.h`, `src/VBox/Main/src-all/Global.cpp`, and `UIIc
 3. **Clean Apple SMBIOS / DMI & 1080p EFI GOP Defaults**:
    - Passes host DMI (`DmiUseHostInfo=1`) only on real Apple hardware; on non-Apple Windows/Linux PCs, applies clean Apple SMBIOS defaults (`iMacPro1,1` / `Mac-7BA5B2D9E42DDD94` for macOS 10.14–15, `MacBookPro11,3` for 10.6–10.13) and defaults EFI GOP resolution to **`1920x1080`**.
    - Every SMBIOS field remains 100% overridable via standard `VBoxInternal/Devices/efi/0/Config/Dmi*` extradata.
-4. **SMC Key Configuration**:
+4. **Apple SMC Spoofing (`DevSmc.cpp` & `ConsoleImplConfigX86.cpp`)**:
+   - Fixed two upstream `DevSmc` bugs: `smcKeyGetByIndex()` off-by-2 enumeration offset (which leaked non-enum `OSK0`/`OSK1` and dropped the last two keys) and stubbed `smcKeyPutPrepare()` / `smcKeyPutValue()` (`SMC_CMD_PUT_KEY` writes now actually dispatch key putters).
+   - Expanded Apple SMC 2.x keyset to **26 sorted enumerated keys** (`#KEY`, `$Adr`, `$Num`, `ACIN`, `BATP`, `BEMB`, `BNum`, `EPCI`, `FNum`, `LKSB`, `MSDW`, `MSFW`, `MSLD`, `MSPS`, `MSSD`, `MSSP`, `MSTf`, `NATJ`, `NATi`, `NTOK`, `RBr `, `REV `, `RPlt`, `RVBF`, `RVUF`, `TC0P`) plus `OSK0`/`OSK1`.
+   - Built-in **SMC + SMBIOS synchronized spoofing profiles** via `VBoxInternal2/SmcProfile`:
+     | Profile | SMC `REV ` | `RBr ` / `RPlt` | SMBIOS Board-ID | Form Factor (`BNum`) |
+     |---|---|---|---|---|
+     | `iMacPro1,1` *(default 10.14–15)* | `2.45f0` | `j137` | `Mac-7BA5B2D9E42DDD94` | Desktop (`0`) |
+     | `MacPro7,1` | `2.51f3` | `j160` | `Mac-27AD2F918AE68F61` | Desktop (`0`) |
+     | `iMac20,1` | `2.55f1` | `j185` | `Mac-CFF7D910A743CAAF` | Desktop (`0`) |
+     | `MacBookPro16,1` | `2.58f1` | `j152f` | `Mac-E1008331FDC96864` | Laptop (`1`) |
+     | `MacBookPro11,3` *(default 10.6–10.13)* | `2.19f12` | `d8` | `Mac-2BD1B31983FE1663` | Laptop (`1`) |
+     | `VirtualBox` | `2.03f53` | `t9` | *(legacy)* | Legacy (`0`) |
+   - Per-field overrides:
+     ```bash
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcProfile" "MacPro7,1"
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcRevision" "2.51f3"
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcBranch" "j160"
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcPlatform" "j160"
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcBatteryCount" "0"
+     VBoxManage setextradata "<VM>" "VBoxInternal2/SmcCpuTempC" "42"
+     ```
    - Supports per-VM or global `VBoxInternal2/SmcDeviceKey` extradata as well as the `HYPERBOX_MACOS_OSK` environment variable fallback on non-Apple hosts.

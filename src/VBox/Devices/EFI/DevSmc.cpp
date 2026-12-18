@@ -240,12 +240,38 @@ typedef struct DEVSMC
      * @{ */
     /** OSK0 and OSK1. */
     char                    szOsk0And1[64+1];
+    /** REV / RVBF / RVUF - spoofable SMC firmware revision ({rev). */
+    uint8_t                 abRevision[6];
+    /** RBr  - spoofable SMC branch string (8 bytes, NUL-padded). */
+    char                    szBranch[8];
+    /** RPlt - spoofable SMC platform string (8 bytes, NUL-padded). */
+    char                    szPlatform[8];
+    /** EPCI - EFI/PCI config revision. */
+    uint32_t                u32Epci;
+    /** NATi - Ninja action timer interval (big-endian ui16). */
+    uint16_t                u16NinjaInterval;
+    /** TC0P - CPU proximity temperature (sp78 fixed-point, e.g. 0x2800 = 40.0 C). */
+    uint16_t                u16CpuTempSp78;
+    /** LKSB - Keyboard backlight / SMC state. */
+    uint8_t                 abLksb[2];
     /** $Num - unknown function. */
     uint8_t                 bDollaryNumber;
     /** MSSD - shutdown reason. */
     uint8_t                 bShutdownReason;
+    /** MSSP - sleep reason. */
+    uint8_t                 bSleepReason;
     /** NATJ - Ninja action timer job. */
     uint8_t                 bNinjaActionTimerJob;
+    /** NTOK - AppleSMC notification-ready handshake. */
+    uint8_t                 bNotifOk;
+    /** MSDW - display wake / shutdown wake flag. */
+    uint8_t                 bDisplayWake;
+    /** MSFW - SMC firmware update flag. */
+    uint8_t                 bFwUpdate;
+    /** BEMB - battery / embedded board flag. */
+    uint8_t                 bEmbeddedBattery;
+    /** BNum - number of batteries. */
+    uint8_t                 bBatteryCount;
     /** @} */
 
     /** The I/O port registration handle. */
@@ -317,6 +343,12 @@ typedef DEVSMCKEYDESC const *PCDEVSMCKEYDESC;
 static FNDEVSMCKEYGETTER scmKeyGetOSKs;
 static FNDEVSMCKEYGETTER scmKeyGetKeyCount;
 static FNDEVSMCKEYGETTER scmKeyGetRevision;
+static FNDEVSMCKEYGETTER scmKeyGetBranch;
+static FNDEVSMCKEYGETTER scmKeyGetPlatform;
+static FNDEVSMCKEYGETTER scmKeyGetEpci;
+static FNDEVSMCKEYGETTER scmKeyGetEmbeddedBattery;
+static FNDEVSMCKEYGETTER scmKeyGetBatteryCount;
+static FNDEVSMCKEYGETTER scmKeyGetCpuTemp;
 #ifdef VBOX_WITH_SMC_2_x
 static FNDEVSMCKEYGETTER scmKeyGetDollarAddress;
 static FNDEVSMCKEYGETTER scmKeyGetDollarNumber;
@@ -324,8 +356,20 @@ static FNDEVSMCKEYPUTTER scmKeyPutDollarNumber;
 #endif
 static FNDEVSMCKEYGETTER scmKeyGetShutdownReason;
 static FNDEVSMCKEYPUTTER scmKeyPutShutdownReason;
+static FNDEVSMCKEYGETTER scmKeyGetSleepReason;
+static FNDEVSMCKEYPUTTER scmKeyPutSleepReason;
 static FNDEVSMCKEYGETTER scmKeyGetNinjaTimerAction;
 static FNDEVSMCKEYPUTTER scmKeyPutNinjaTimerAction;
+static FNDEVSMCKEYGETTER scmKeyGetNinjaInterval;
+static FNDEVSMCKEYPUTTER scmKeyPutNinjaInterval;
+static FNDEVSMCKEYGETTER scmKeyGetNotifOk;
+static FNDEVSMCKEYPUTTER scmKeyPutNotifOk;
+static FNDEVSMCKEYGETTER scmKeyGetDisplayWake;
+static FNDEVSMCKEYPUTTER scmKeyPutDisplayWake;
+static FNDEVSMCKEYGETTER scmKeyGetFwUpdate;
+static FNDEVSMCKEYPUTTER scmKeyPutFwUpdate;
+static FNDEVSMCKEYGETTER scmKeyGetLksb;
+static FNDEVSMCKEYPUTTER scmKeyPutLksb;
 static FNDEVSMCKEYGETTER scmKeyGetOne;
 static FNDEVSMCKEYGETTER scmKeyGetZero;
 
@@ -335,6 +379,9 @@ static FNDEVSMCKEYGETTER scmKeyGetZero;
 *********************************************************************************************************************************/
 /**
  * Apple SMC key descriptor table.
+ *
+ * @note Enumerated keys (from SMC_KEYIDX_FIRST_ENUM onwards) MUST remain in
+ *       strict ascending ASCII lexicographical order for AppleSMC enumeration.
  */
 static const DEVSMCKEYDESC g_aSmcKeys[] =
 {
@@ -347,18 +394,37 @@ static const DEVSMCKEYDESC g_aSmcKeys[] =
 # ifdef VBOX_WITH_SMC_2_x
     { SMC4CH('$','A','d','r'), SMC4CH('u','i','3','2'), scmKeyGetDollarAddress,       NULL,                       4, SMC_KEY_ATTR_READ },
     { SMC4CH('$','N','u','m'), SMC4CH('u','i','8',' '), scmKeyGetDollarNumber,        scmKeyPutDollarNumber,      1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
-    { SMC4CH('B','E','M','B'), SMC4CH('f','l','a','g'), scmKeyGetOne,                 NULL,                       1, SMC_KEY_ATTR_READ },
-# else
+# endif
+    { SMC4CH('A','C','I','N'), SMC4CH('f','l','a','g'), scmKeyGetOne,                 NULL,                       1, SMC_KEY_ATTR_READ },
+    { SMC4CH('B','A','T','P'), SMC4CH('f','l','a','g'), scmKeyGetZero,                NULL,                       1, SMC_KEY_ATTR_READ },
+# ifdef VBOX_WITH_SMC_2_x
+    { SMC4CH('B','E','M','B'), SMC4CH('f','l','a','g'), scmKeyGetEmbeddedBattery,     NULL,                       1, SMC_KEY_ATTR_READ },
+# endif
+    { SMC4CH('B','N','u','m'), SMC4CH('u','i','8',' '), scmKeyGetBatteryCount,        NULL,                       1, SMC_KEY_ATTR_READ },
+    { SMC4CH('E','P','C','I'), SMC4CH('u','i','3','2'), scmKeyGetEpci,                NULL,                       4, SMC_KEY_ATTR_READ },
+    { SMC4CH('F','N','u','m'), SMC4CH('u','i','8',' '), scmKeyGetZero,                NULL,                       1, SMC_KEY_ATTR_READ },
+    { SMC4CH('L','K','S','B'), SMC4CH('{','l','k','s'), scmKeyGetLksb,                scmKeyPutLksb,              2, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE },
+# ifndef VBOX_WITH_SMC_2_x
     { SMC4CH('L','S','O','F'), SMC4CH('f','l','a','g'), scmKeyGetZero,                NULL,                       1, SMC_KEY_ATTR_READ },
 # endif
+    { SMC4CH('M','S','D','W'), SMC4CH('f','l','a','g'), scmKeyGetDisplayWake,         scmKeyPutDisplayWake,       1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE },
+    { SMC4CH('M','S','F','W'), SMC4CH('u','i','8',' '), scmKeyGetFwUpdate,            scmKeyPutFwUpdate,          1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE },
+    { SMC4CH('M','S','L','D'), SMC4CH('u','i','8',' '), scmKeyGetZero,                NULL,                       1, SMC_KEY_ATTR_READ },
+    { SMC4CH('M','S','P','S'), SMC4CH('{','m','s','p'), scmKeyGetZero,                NULL,                       2, SMC_KEY_ATTR_READ },
     { SMC4CH('M','S','S','D'), SMC4CH('s','i','8',' '), scmKeyGetShutdownReason,      scmKeyPutShutdownReason,    1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
-    /* MSDS is not present on MacPro3,1 nor MacBookPro10,1, so returning not found is fine. */
+    { SMC4CH('M','S','S','P'), SMC4CH('s','i','8',' '), scmKeyGetSleepReason,         scmKeyPutSleepReason,       1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
 # ifdef VBOX_WITH_SMC_2_x
     { SMC4CH('M','S','T','f'), SMC4CH('u','i','8',' '), scmKeyGetZero,                NULL,                       1, SMC_KEY_ATTR_READ },
 # endif
     { SMC4CH('N','A','T','J'), SMC4CH('u','i','8',' '), scmKeyGetNinjaTimerAction,    scmKeyPutNinjaTimerAction,  1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
-    { SMC4CH('R','E','V',' '), SMC4CH('{','r','e','v'), scmKeyGetRevision,            NULL,                       6, SMC_KEY_ATTR_READ },
-/** @todo MSSP, NTOK and more. */
+    { SMC4CH('N','A','T','i'), SMC4CH('u','i','1','6'), scmKeyGetNinjaInterval,       scmKeyPutNinjaInterval,     2, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
+    { SMC4CH('N','T','O','K'), SMC4CH('u','i','8',' '), scmKeyGetNotifOk,             scmKeyPutNotifOk,           1, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_WRITE | SMC_KEY_ATTR_PRIVATE },
+    { SMC4CH('R','B','r',' '), SMC4CH('c','h','8','*'), scmKeyGetBranch,              NULL,                       8, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_CONST },
+    { SMC4CH('R','E','V',' '), SMC4CH('{','r','e','v'), scmKeyGetRevision,            NULL,                       6, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_CONST },
+    { SMC4CH('R','P','l','t'), SMC4CH('c','h','8','*'), scmKeyGetPlatform,            NULL,                       8, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_CONST },
+    { SMC4CH('R','V','B','F'), SMC4CH('{','r','e','v'), scmKeyGetRevision,            NULL,                       6, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_CONST },
+    { SMC4CH('R','V','U','F'), SMC4CH('{','r','e','v'), scmKeyGetRevision,            NULL,                       6, SMC_KEY_ATTR_READ | SMC_KEY_ATTR_CONST },
+    { SMC4CH('T','C','0','P'), SMC4CH('s','p','7','8'), scmKeyGetCpuTemp,             NULL,                       2, SMC_KEY_ATTR_READ },
 };
 
 #if defined(IN_RING0) && (defined(RT_ARCH_AMD64) || defined(RT_ARCH_X86))
@@ -613,25 +679,66 @@ static DECLCALLBACK(uint8_t) scmKeyGetKeyCount(PDEVSMC pThis, PDEVSMCCURKEY pCur
 }
 
 
-/** @callback_method_impl{FNDEVSMCKEYGETTER, REV - Source revision.} */
+/** @callback_method_impl{FNDEVSMCKEYGETTER, REV / RVBF / RVUF - Spoofable SMC revision.} */
 static DECLCALLBACK(uint8_t) scmKeyGetRevision(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
 {
-    RT_NOREF3(pThis, bCmd, pKeyDesc);
-#ifdef VBOX_WITH_SMC_2_x
-    pCurKey->Value.ab[0] = 0x02;
-    pCurKey->Value.ab[1] = 0x03;
-    pCurKey->Value.ab[2] = 0x0f;
-    pCurKey->Value.ab[3] = 0x00;
-    pCurKey->Value.ab[4] = 0x00;
-    pCurKey->Value.ab[5] = 0x35;
-#else
-    pCurKey->Value.ab[0] = 0x01;
-    pCurKey->Value.ab[1] = 0x25;
-    pCurKey->Value.ab[2] = 0x0f;
-    pCurKey->Value.ab[3] = 0x00;
-    pCurKey->Value.ab[4] = 0x00;
-    pCurKey->Value.ab[5] = 0x04;
-#endif
+    RT_NOREF2(bCmd, pKeyDesc);
+    memcpy(pCurKey->Value.ab, pThis->abRevision, sizeof(pThis->abRevision));
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, RBr  - Spoofable SMC branch.} */
+static DECLCALLBACK(uint8_t) scmKeyGetBranch(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    memcpy(pCurKey->Value.ab, pThis->szBranch, sizeof(pThis->szBranch));
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, RPlt - Spoofable SMC platform.} */
+static DECLCALLBACK(uint8_t) scmKeyGetPlatform(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    memcpy(pCurKey->Value.ab, pThis->szPlatform, sizeof(pThis->szPlatform));
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, EPCI - EFI/PCI config revision.} */
+static DECLCALLBACK(uint8_t) scmKeyGetEpci(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.u32 = RT_H2BE_U32(pThis->u32Epci);
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, BEMB - Battery/board embedded flag.} */
+static DECLCALLBACK(uint8_t) scmKeyGetEmbeddedBattery(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bEmbeddedBattery;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, BNum - Number of batteries.} */
+static DECLCALLBACK(uint8_t) scmKeyGetBatteryCount(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bBatteryCount;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, TC0P - CPU proximity temperature (sp78).} */
+static DECLCALLBACK(uint8_t) scmKeyGetCpuTemp(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = (uint8_t)(pThis->u16CpuTempSp78 >> 8);
+    pCurKey->Value.ab[1] = (uint8_t)(pThis->u16CpuTempSp78 & 0xff);
     return SMC_STATUS_CD_SUCCESS;
 }
 
@@ -684,7 +791,25 @@ static DECLCALLBACK(uint8_t) scmKeyPutShutdownReason(PDEVSMC pThis, PCDEVSMCCURK
 }
 
 
-/** @callback_method_impl{FNDEVSMCKEYGETTER, MSSD - Ninja timer action job.} */
+/** @callback_method_impl{FNDEVSMCKEYGETTER, MSSP - Machine Sleep reason.} */
+static DECLCALLBACK(uint8_t) scmKeyGetSleepReason(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bSleepReason;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, MSSP - Machine Sleep reason.} */
+static DECLCALLBACK(uint8_t) scmKeyPutSleepReason(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->bSleepReason = pCurKey->Value.ab[0];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, NATJ - Ninja timer action job.} */
 static DECLCALLBACK(uint8_t)
 scmKeyGetNinjaTimerAction(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
 {
@@ -704,7 +829,98 @@ scmKeyPutNinjaTimerAction(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, P
     return SMC_STATUS_CD_SUCCESS;
 }
 
-#ifdef VBOX_WITH_SMC_2_x
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, NATi - Ninja action timer interval.} */
+static DECLCALLBACK(uint8_t) scmKeyGetNinjaInterval(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = (uint8_t)(pThis->u16NinjaInterval >> 8);
+    pCurKey->Value.ab[1] = (uint8_t)(pThis->u16NinjaInterval & 0xff);
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, NATi - Ninja action timer interval.} */
+static DECLCALLBACK(uint8_t) scmKeyPutNinjaInterval(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->u16NinjaInterval = ((uint16_t)pCurKey->Value.ab[0] << 8) | pCurKey->Value.ab[1];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, NTOK - AppleSMC notification ready handshake.} */
+static DECLCALLBACK(uint8_t) scmKeyGetNotifOk(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bNotifOk;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, NTOK - AppleSMC notification ready handshake.} */
+static DECLCALLBACK(uint8_t) scmKeyPutNotifOk(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->bNotifOk = pCurKey->Value.ab[0];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, MSDW - Display/shutdown wake flag.} */
+static DECLCALLBACK(uint8_t) scmKeyGetDisplayWake(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bDisplayWake;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, MSDW - Display/shutdown wake flag.} */
+static DECLCALLBACK(uint8_t) scmKeyPutDisplayWake(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->bDisplayWake = pCurKey->Value.ab[0];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, MSFW - SMC firmware update flag.} */
+static DECLCALLBACK(uint8_t) scmKeyGetFwUpdate(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->bFwUpdate;
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, MSFW - SMC firmware update flag.} */
+static DECLCALLBACK(uint8_t) scmKeyPutFwUpdate(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->bFwUpdate = pCurKey->Value.ab[0];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYGETTER, LKSB - Keyboard backlight state.} */
+static DECLCALLBACK(uint8_t) scmKeyGetLksb(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pCurKey->Value.ab[0] = pThis->abLksb[0];
+    pCurKey->Value.ab[1] = pThis->abLksb[1];
+    return SMC_STATUS_CD_SUCCESS;
+}
+
+
+/** @callback_method_impl{FNDEVSMCKEYPUTTER, LKSB - Keyboard backlight state.} */
+static DECLCALLBACK(uint8_t) scmKeyPutLksb(PDEVSMC pThis, PCDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
+{
+    RT_NOREF2(bCmd, pKeyDesc);
+    pThis->abLksb[0] = pCurKey->Value.ab[0];
+    pThis->abLksb[1] = pCurKey->Value.ab[1];
+    return SMC_STATUS_CD_SUCCESS;
+}
 
 /** @callback_method_impl{FNDEVSMCKEYGETTER, Generic one getter.} */
 static DECLCALLBACK(uint8_t) scmKeyGetOne(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
@@ -714,8 +930,6 @@ static DECLCALLBACK(uint8_t) scmKeyGetOne(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, 
     pCurKey->Value.ab[pKeyDesc->cbValue - 1] = 1;
     return SMC_STATUS_CD_SUCCESS;
 }
-
-#endif /* VBOX_WITH_SMC_2_x */
 
 /** @callback_method_impl{FNDEVSMCKEYGETTER, Generic zero getter.} */
 static DECLCALLBACK(uint8_t) scmKeyGetZero(PDEVSMC pThis, PDEVSMCCURKEY pCurKey, uint8_t bCmd, PCDEVSMCKEYDESC pKeyDesc)
@@ -811,13 +1025,14 @@ static uint8_t smcKeyGetByIndex(PDEVSMC pThis)
     uint32_t iKey = RT_BE2H_U32(pThis->CurKey.Key.u32);
     if (iKey < RT_ELEMENTS(g_aSmcKeys) - SMC_KEYIDX_FIRST_ENUM)
     {
-        pThis->CurKey.Key     = g_aSmcKeys[iKey].Key;
-        pThis->CurKey.Type    = g_aSmcKeys[iKey].Type;
-        pThis->CurKey.fAttr   = g_aSmcKeys[iKey].fAttr;
-        pThis->CurKey.cbValue = g_aSmcKeys[iKey].cbValue;
+        uint32_t const idx = iKey + SMC_KEYIDX_FIRST_ENUM;
+        pThis->CurKey.Key     = g_aSmcKeys[idx].Key;
+        pThis->CurKey.Type    = g_aSmcKeys[idx].Type;
+        pThis->CurKey.fAttr   = g_aSmcKeys[idx].fAttr;
+        pThis->CurKey.cbValue = g_aSmcKeys[idx].cbValue;
         RT_ZERO(pThis->CurKey.Value);
         Log(("smcKeyGetByIndex: %#x -> %c%c%c%c\n", iKey,
-             pThis->CurKey.Key.ab[3], pThis->CurKey.Key.ab[2], pThis->CurKey.Key.ab[1], pThis->CurKey.Key.ab[0]));
+             pThis->CurKey.Key.ab[0], pThis->CurKey.Key.ab[1], pThis->CurKey.Key.ab[2], pThis->CurKey.Key.ab[3]));
         bRc = SMC_STATUS_CD_SUCCESS;
     }
     else
@@ -874,14 +1089,28 @@ static uint8_t smcKeyGetAttrByName(PDEVSMC pThis)
 
 static uint8_t smcKeyPutPrepare(PDEVSMC pThis)
 {
-    RT_NOREF1(pThis);
-    return 0;
+    uint32_t const iKey = smcKeyLookup(pThis->CurKey.Key.u32);
+    if (iKey == UINT32_MAX)
+        return SMC_STATUS_CD_KEY_NOT_FOUND;
+    if (!g_aSmcKeys[iKey].pfnPut)
+        return SMC_STATUS_CD_KEY_NOT_WRITABLE;
+    if (   g_aSmcKeys[iKey].cbValue != 0
+        && g_aSmcKeys[iKey].cbValue != pThis->CurKey.cbValue)
+        return SMC_STATUS_CD_KEY_SIZE_MISMATCH;
+    pThis->CurKey.Type  = g_aSmcKeys[iKey].Type;
+    pThis->CurKey.fAttr = g_aSmcKeys[iKey].fAttr;
+    RT_ZERO(pThis->CurKey.Value);
+    return SMC_STATUS_CD_SUCCESS;
 }
 
 static uint8_t smcKeyPutValue(PDEVSMC pThis)
 {
-    RT_NOREF1(pThis);
-    return 0;
+    uint32_t const iKey = smcKeyLookup(pThis->CurKey.Key.u32);
+    if (iKey == UINT32_MAX)
+        return SMC_STATUS_CD_KEY_NOT_FOUND;
+    if (!g_aSmcKeys[iKey].pfnPut)
+        return SMC_STATUS_CD_KEY_NOT_WRITABLE;
+    return g_aSmcKeys[iKey].pfnPut(pThis, &pThis->CurKey, pThis->bCmd, &g_aSmcKeys[iKey]);
 }
 
 
@@ -1433,6 +1662,102 @@ static DECLCALLBACK(int) smcR3LoadExec(PPDMDEVINS pDevIns, PSSMHANDLE pSSM, uint
 
 
 /**
+ * Parses an Apple SMC revision string (e.g. "2.45f0", "2.51f3", "2.19f12")
+ * into the 6-byte {rev binary format.
+ */
+static bool smcR3ParseRevision(const char *pszRev, uint8_t abOut[6])
+{
+    if (!pszRev || !*pszRev)
+        return false;
+
+    unsigned uMajor = 0, uMinor = 0, uRel = 0;
+    const char *p = pszRev;
+    if (*p < '0' || *p > '9')
+        return false;
+    while (*p >= '0' && *p <= '9')
+        uMajor = uMajor * 10 + (unsigned)(*p++ - '0');
+    if (*p != '.')
+        return false;
+    p++;
+    if (*p < '0' || *p > '9')
+        return false;
+    while (*p >= '0' && *p <= '9')
+        uMinor = uMinor * 10 + (unsigned)(*p++ - '0');
+
+    uint8_t bStage = 0x0f;
+    if (*p == 'f' || *p == 'F')      { bStage = 0x0f; p++; }
+    else if (*p == 'a' || *p == 'A') { bStage = 0x0a; p++; }
+    else if (*p == 'b' || *p == 'B') { bStage = 0x0b; p++; }
+    else if (*p == 'd' || *p == 'D') { bStage = 0x0d; p++; }
+    else if (*p == 'e' || *p == 'E') { bStage = 0x0e; p++; }
+    else
+        return false;
+
+    while (*p >= '0' && *p <= '9')
+        uRel = uRel * 10 + (unsigned)(*p++ - '0');
+    if (uMajor > 99 || uMinor > 99 || uRel > 0xffff)
+        return false;
+
+    abOut[0] = (uint8_t)(((uMajor / 10) << 4) | (uMajor % 10));
+    abOut[1] = (uint8_t)(((uMinor / 10) << 4) | (uMinor % 10));
+    abOut[2] = bStage;
+    abOut[3] = 0x00;
+    abOut[4] = (uint8_t)((uRel >> 8) & 0xff);
+    abOut[5] = (uint8_t)(uRel & 0xff);
+    return true;
+}
+
+
+/**
+ * Applies a named Apple SMC hardware spoofing profile.
+ */
+static void smcR3ApplyProfile(PDEVSMC pThis, const char *pszProfile)
+{
+    static const struct
+    {
+        const char *pszName;
+        const char *pszRev;
+        const char *pszBranch;
+        const char *pszPlatform;
+        uint8_t     bEmbeddedBattery;
+        uint8_t     bBatteryCount;
+    } s_aProfiles[] =
+    {
+        { "iMacPro1,1",     "2.45f0",  "j137",  "j137",  0, 0 },
+        { "MacPro7,1",      "2.51f3",  "j160",  "j160",  0, 0 },
+        { "iMac20,1",       "2.55f1",  "j185",  "j185",  0, 0 },
+        { "MacBookPro16,1", "2.58f1",  "j152f", "j152f", 1, 1 },
+        { "MacBookPro11,3", "2.19f12", "d8",    "d8",    1, 1 },
+        { "VirtualBox",     "2.03f53", "t9",    "t9",    1, 0 },
+    };
+
+    /* Default to iMacPro1,1 (clean desktop SMC 2.45f0). */
+    size_t idx = 0;
+    if (pszProfile && *pszProfile)
+    {
+        for (size_t i = 0; i < RT_ELEMENTS(s_aProfiles); ++i)
+        {
+            if (!RTStrICmp(pszProfile, s_aProfiles[i].pszName))
+            {
+                idx = i;
+                break;
+            }
+        }
+    }
+
+    smcR3ParseRevision(s_aProfiles[idx].pszRev, pThis->abRevision);
+    RT_ZERO(pThis->szBranch);
+    RT_ZERO(pThis->szPlatform);
+    memcpy(pThis->szBranch,   s_aProfiles[idx].pszBranch,   RT_MIN(strlen(s_aProfiles[idx].pszBranch),   sizeof(pThis->szBranch)));
+    memcpy(pThis->szPlatform, s_aProfiles[idx].pszPlatform, RT_MIN(strlen(s_aProfiles[idx].pszPlatform), sizeof(pThis->szPlatform)));
+    pThis->bEmbeddedBattery = s_aProfiles[idx].bEmbeddedBattery;
+    pThis->bBatteryCount    = s_aProfiles[idx].bBatteryCount;
+    pThis->u32Epci          = UINT32_C(0x0007f000);
+    pThis->u16CpuTempSp78   = UINT16_C(0x2800); /* 40.0 C */
+}
+
+
+/**
  * @interface_method_impl{PDMDEVREG,pfnConstruct}
  */
 static DECLCALLBACK(int) smcR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFGMNODE pCfg)
@@ -1448,18 +1773,62 @@ static DECLCALLBACK(int) smcR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFGM
      */
     pThis->bDollaryNumber  = 1;
     pThis->bShutdownReason = 3; /* STOP_CAUSE_POWERKEY_GOOD_CODE */
+    smcR3ApplyProfile(pThis, "iMacPro1,1");
 
     /*
      * Validate configuration.
      */
-    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns, "DeviceKey|GetKeyFromRealSMC", "");
+    PDMDEV_VALIDATE_CONFIG_RETURN(pDevIns,
+                                  "DeviceKey|GetKeyFromRealSMC|Profile|Revision|Branch|Platform|BatteryCount|CpuTempC", "");
 
     /*
-     * Read configuration.
+     * Read SMC spoofing profile & overrides.
      */
+    char szProfile[32];
+    int rc = pHlp->pfnCFGMQueryStringDef(pCfg, "Profile", szProfile, sizeof(szProfile), "iMacPro1,1");
+    if (RT_FAILURE(rc))
+        return PDMDevHlpVMSetError(pDevIns, rc, RT_SRC_POS,
+                                   N_("Configuration error: Querying \"Profile\" as a string failed"));
+    smcR3ApplyProfile(pThis, szProfile);
+
+    char szRev[32];
+    rc = pHlp->pfnCFGMQueryStringDef(pCfg, "Revision", szRev, sizeof(szRev), "");
+    if (RT_FAILURE(rc))
+        return PDMDevHlpVMSetError(pDevIns, rc, RT_SRC_POS,
+                                   N_("Configuration error: Querying \"Revision\" as a string failed"));
+    if (szRev[0] && !smcR3ParseRevision(szRev, pThis->abRevision))
+        LogRel(("SMC: Ignoring malformed Revision override '%s'\n", szRev));
+
+    char szTmp[16];
+    rc = pHlp->pfnCFGMQueryStringDef(pCfg, "Branch", szTmp, sizeof(szTmp), "");
+    if (RT_SUCCESS(rc) && szTmp[0])
+    {
+        RT_ZERO(pThis->szBranch);
+        memcpy(pThis->szBranch, szTmp, RT_MIN(strlen(szTmp), sizeof(pThis->szBranch)));
+    }
+
+    rc = pHlp->pfnCFGMQueryStringDef(pCfg, "Platform", szTmp, sizeof(szTmp), "");
+    if (RT_SUCCESS(rc) && szTmp[0])
+    {
+        RT_ZERO(pThis->szPlatform);
+        memcpy(pThis->szPlatform, szTmp, RT_MIN(strlen(szTmp), sizeof(pThis->szPlatform)));
+    }
+
+    uint8_t bBatCount = UINT8_MAX;
+    rc = pHlp->pfnCFGMQueryU8Def(pCfg, "BatteryCount", &bBatCount, UINT8_MAX);
+    if (RT_SUCCESS(rc) && bBatCount != UINT8_MAX)
+    {
+        pThis->bBatteryCount    = bBatCount;
+        pThis->bEmbeddedBattery = bBatCount > 0 ? 1 : 0;
+    }
+
+    uint32_t u32CpuTempC = 0;
+    rc = pHlp->pfnCFGMQueryU32Def(pCfg, "CpuTempC", &u32CpuTempC, 0);
+    if (RT_SUCCESS(rc) && u32CpuTempC >= 15 && u32CpuTempC <= 105)
+        pThis->u16CpuTempSp78 = (uint16_t)(u32CpuTempC << 8);
 
     /* The DeviceKey sets OSK0 and OSK1. */
-    int rc = pHlp->pfnCFGMQueryStringDef(pCfg, "DeviceKey", pThis->szOsk0And1, sizeof(pThis->szOsk0And1), "");
+    rc = pHlp->pfnCFGMQueryStringDef(pCfg, "DeviceKey", pThis->szOsk0And1, sizeof(pThis->szOsk0And1), "");
     if (RT_FAILURE(rc))
         return PDMDevHlpVMSetError(pDevIns, rc, RT_SRC_POS,
                                    N_("Configuration error: Querying \"DeviceKey\" as a string failed"));
@@ -1492,6 +1861,15 @@ static DECLCALLBACK(int) smcR3Construct(PPDMDEVINS pDevIns, int iInstance, PCFGM
             return PDMDevHlpVMSetError(pDevIns, rc, RT_SRC_POS,
                                        N_("Failed to query SMC value from the host"));
     }
+
+    LogRel(("SMC: Spoof profile='%s' REV=%02x.%02x%c%u RBr='%.8s' RPlt='%.8s' BNum=%u TC0P=%uC OSK=%s (%u enum keys)\n",
+            szProfile, pThis->abRevision[0], pThis->abRevision[1],
+            pThis->abRevision[2] == 0x0f ? 'f' : (pThis->abRevision[2] == 0x0b ? 'b' : 'a'),
+            ((unsigned)pThis->abRevision[4] << 8) | pThis->abRevision[5],
+            pThis->szBranch, pThis->szPlatform, pThis->bBatteryCount,
+            (unsigned)(pThis->u16CpuTempSp78 >> 8),
+            pThis->szOsk0And1[0] ? "configured" : "empty",
+            (unsigned)(RT_ELEMENTS(g_aSmcKeys) - SMC_KEYIDX_FIRST_ENUM)));
 
     /*
      * Register I/O Ports
