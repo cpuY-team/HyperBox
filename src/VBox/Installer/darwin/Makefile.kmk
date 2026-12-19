@@ -904,6 +904,7 @@ ifdef VBOX_SIGNING_MODE
 	$(call VBOX_SIGN_BUNDLE_FN,$(VBOX_PATH_VBOX_APP_TMP),,--deep)
  ifdef VBOX_WITH_MACOS_HARDENED_RUNTIME # HACK ALERT! --deep fries the entitlements, so redo w/o --deep now.
 	$(foreach bin, $(filter-out MacOS/VirtualBoxVM MacOS/VBoxHeadless,$(VBOX_DI_VBAPP_PROGS_HARDENED)) \
+		$(if-expr "$(VBOX_SIGNING_MODE)" == "adhoc",$(filter-out MacOS/VirtualBox,$(VBOX_DI_VBAPP_PROGS)) $(VBOX_DI_VBAPP_UNIVERSAL_PROGS),) \
 		, $(NLTAB)$(call VBOX_SIGN_MACHO_FN,$(VBOX_PATH_VBOX_APP_TMP)/Contents/$(bin),org.virtualbox.app.macos.$(notdir $(bin)), \
 				--entitlements="$(VBOX_VIRTUALBOX_APP_ENTITLEMENTS)"))
 	$(foreach bin, $(filter MacOS/VirtualBoxVM MacOS/VBoxHeadless,$(VBOX_DI_VBAPP_PROGS_HARDENED)) \

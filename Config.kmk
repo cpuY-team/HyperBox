@@ -1816,6 +1816,10 @@ ifeq ($(KBUILD_TARGET),darwin)
  VBOX_DARWIN_ENTITLEMENTS_LIST_COMMON := \
  	com.apple.security.device.audio-input \
  	com.apple.security.device.camera
+ ifeq ($(VBOX_SIGNING_MODE),adhoc)
+  VBOX_DARWIN_ENTITLEMENTS_LIST_COMMON += \
+  	com.apple.security.cs.disable-library-validation
+ endif
 
  #
  # The first two entitlements are required to get everything working

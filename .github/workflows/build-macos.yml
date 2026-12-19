@@ -114,7 +114,7 @@ jobs:
           VBOX_WITH_QT                                 := 1
           VBOX_WITH_QTGUI                              := 1
           VBOX_WITH_ORACLE_QT                          :=
-          VBOX_SIGNING_MODE                            :=
+          VBOX_SIGNING_MODE                            := adhoc
           VBOX_WITH_DARWIN_R0_DARWIN_IMAGE_VERIFICATION :=
           VBOX_WITH_DOCS                               :=
           VBOX_WITH_TESTCASES                          :=

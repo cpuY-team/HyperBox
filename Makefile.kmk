@@ -273,7 +273,7 @@ if   !defined(VBOX_ONLY_ADDITIONS) \
   			$(foreach prefix, @executable_path/../Frameworks/ $(PATH_SDK_QT6)/Frameworks/ $(PATH_SDK_QT6_LIB)/ $(PATH_SDK_QT6)/, \
   				-change "$(prefix)$(qtmod).framework/Versions/A/$(qtmod)" \
   				"$(if $(VBOX_WITH_HARDENING),/Applications/VirtualBox.app/Contents/Frameworks,@rpath)/$(qtmod).framework/Versions/A/$(qtmod)") ) \
-  		"$(2)",) # HACK ALERT! Using $(source_type_prefix) to detect EXEC_SOURCES.
+  		"$(2)"$(NLTAB)codesign --force --sign - "$(2)",) # HACK ALERT! Using $(source_type_prefix) to detect EXEC_SOURCES.
  else if defined(VBOX_WITH_QTGUI) && !defined(VBOX_ONLY_SDK) && (defined(VBOX_WITH_ORACLE_QT) || defined(VBOX_WITH_QT_PAYLOAD))
   # win x11
   include $(KBUILD_PATH)/units/qt6.kmk
