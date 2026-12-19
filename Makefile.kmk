@@ -268,7 +268,7 @@ if   !defined(VBOX_ONLY_ADDITIONS) \
   qt-bin_INSTALLER = $(INSTALL) $(if $(uid),-o $(uid)) $(if $(gid),-g $(gid)) $(if $(mode),-m $(mode)) $(4) -- "$(1)" "$(2)" \
   	$(if-expr "$(source_type_prefix)" == "EXEC_" \
   		,$(NLTAB)install_name_tool \
-  		$(if-expr "$(suffix $2)" == "", -id "$(if $(VBOX_WITH_HARDENING),/Applications/VirtualBox.app/Contents/Framework,@rpath)/$(notdir $(2)).framework/Version/A/$(notdir $(2))",) \
+  		$(if-expr "$(suffix $2)" == "", -id "$(if $(VBOX_WITH_HARDENING),/Applications/VirtualBox.app/Contents/Frameworks,@rpath)/$(notdir $(2)).framework/Versions/A/$(notdir $(2))",) \
   		$(foreach qtmod, $(VBOX_QT_MOD_NAMES), \
   			$(foreach prefix, @executable_path/../Frameworks/ $(PATH_SDK_QT6)/Frameworks/ $(PATH_SDK_QT6_LIB)/ $(PATH_SDK_QT6)/, \
   				-change "$(prefix)$(qtmod).framework/Versions/A/$(qtmod)" \

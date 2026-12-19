@@ -8229,7 +8229,7 @@ if defined(VBOX_WITH_QTGUI) || defined(VBOX_WITH_NLS)
  endif
 
  ifeq ($(KBUILD_TARGET),darwin)
-  VBOX_QT_MOD := QtCore QtGui QtWidgets QtPrintSupport QtHelp QtNetwork QtSql QtStateMachine
+  VBOX_QT_MOD := QtCore QtDBus QtGui QtWidgets QtPrintSupport QtHelp QtNetwork QtSql QtStateMachine
  else if1of ($(KBUILD_TARGET), linux freebsd netbsd openbsd solaris win)
   if1of ($(KBUILD_TARGET), linux freebsd netbsd openbsd solaris)
    VBOX_QT_MOD += Qt6Core Qt6Gui Qt6Widgets Qt6PrintSupport Qt6StateMachine
