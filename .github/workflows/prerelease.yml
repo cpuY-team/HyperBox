@@ -661,7 +661,7 @@ jobs:
             --disable-libsdl2_ttf \
             --with-qt-path="$QT_DIR" \
             --with-macossdk-path="$MACOS_SDK" \
-            --with-openssl-path="$BREW_PREFIX/opt/openssl@3"
+            --build-openssl
 
           source env.sh
           kmk -j"$(sysctl -n hw.ncpu)"
