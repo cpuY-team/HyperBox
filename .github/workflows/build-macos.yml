@@ -68,10 +68,15 @@ jobs:
           set -euo pipefail
           BREW_PREFIX="$(brew --prefix)"
           QT_DIR="$(brew --prefix qt)"
-          QT_LIBEXEC="$QT_DIR/share/qt/libexec"
-          [ -d "$QT_DIR/libexec" ] && QT_LIBEXEC="$QT_DIR/libexec"
+          QT_RCC="$(find -L "$QT_DIR" -name rcc \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
+          if [ -n "$QT_RCC" ]; then
+            QT_LIBEXEC="$(dirname "$QT_RCC")"
+          else
+            QT_LIBEXEC="$QT_DIR/share/qt/libexec"
+          fi
           MACOS_SDK="$(xcrun --show-sdk-path)"
           echo "Using Homebrew Qt6 at: $QT_DIR (libexec: $QT_LIBEXEC)"
+          ls -la "$QT_LIBEXEC" || true
           echo "Using macOS SDK at: $MACOS_SDK"
 
           export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/opt/openssl@3/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
