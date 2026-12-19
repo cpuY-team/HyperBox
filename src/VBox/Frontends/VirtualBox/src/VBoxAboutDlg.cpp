@@ -26,6 +26,7 @@
  */
 
 /* Qt includes: */
+#include <QFile>
 #include <QGuiApplication>
 #include <QLabel>
 #include <QPainter>

@@ -58,28 +58,46 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
           HOMEBREW_NO_ENV_HINTS: "1"
         run: |
-          brew install --overwrite acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm || true
-          for pkg in acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm openssl@3 opus pkg-config qt sdl2 yasm; do
+          brew install --overwrite acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm opus pkg-config sdl2 yasm || true
+          for pkg in acpica cdrtools libidl libogg libvorbis libvpx lz4 nasm opus pkg-config sdl2 yasm; do
             brew list --versions "$pkg" >/dev/null || brew install --overwrite "$pkg"
           done
+
+      - name: Cache Qt 6.8.3 (darwin.arm64)
+        id: cache-qt
+        uses: actions/cache@v6
+        with:
+          path: tools/darwin.arm64/qt
+          key: hyperbox-qt-6.8.3-darwin-arm64-v1
+
+      - name: Install Qt 6.8.3 via aqtinstall
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          python3 -m pip install --break-system-packages --upgrade aqtinstall
+          mkdir -p "tools/darwin.arm64/qt"
+          aqt install-qt mac desktop 6.8.3 clang_64 -m qtscxml -O "tools/darwin.arm64/qt"
 
       - name: Configure & build HyperBox (darwin.arm64)
         run: |
           set -euo pipefail
           BREW_PREFIX="$(brew --prefix)"
-          QT_DIR="$(brew --prefix qt)"
+          QT_DIR="$(find "$PWD/tools/darwin.arm64/qt/6.8.3" -maxdepth 1 -mindepth 1 -type d | head -n 1)"
+          if [ -z "$QT_DIR" ] || [ ! -d "$QT_DIR" ]; then
+            echo "ERROR: Qt 6.8.3 directory not found under tools/darwin.arm64/qt/6.8.3"
+            exit 1
+          fi
           QT_RCC="$(find -L "$QT_DIR" -name rcc \( -type f -o -type l \) 2>/dev/null | head -n 1 || true)"
           if [ -n "$QT_RCC" ]; then
             QT_LIBEXEC="$(dirname "$QT_RCC")"
           else
-            QT_LIBEXEC="$QT_DIR/share/qt/libexec"
+            QT_LIBEXEC="$QT_DIR/libexec"
           fi
           MACOS_SDK="$(xcrun --show-sdk-path)"
-          echo "Using Homebrew Qt6 at: $QT_DIR (libexec: $QT_LIBEXEC)"
+          echo "Using Qt 6.8.3 at: $QT_DIR (libexec: $QT_LIBEXEC)"
           ls -la "$QT_LIBEXEC" || true
           echo "Using macOS SDK at: $MACOS_SDK"
 
-          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/opt/openssl@3/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
+          export PKG_CONFIG_PATH="$QT_DIR/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig:${PKG_CONFIG_PATH:-}"
           export PATH="$QT_DIR/bin:$QT_LIBEXEC:$BREW_PREFIX/bin:$PATH"
 
           cat > LocalConfig.kmk <<EOF
